@@ -26,6 +26,7 @@ from .fiscal import (
 )
 from .migration import parse_products_csv, products_to_csv
 from .payments import (
+    DUPLICATE_CHECKED_RAILS,
     LEGACY_PAYMENT_CLASS,
     PAYMENT_LABELS,
     PAYMENT_METHODS,
@@ -123,7 +124,11 @@ class POSService:
         for key in DEFAULT_SETTINGS:
             if key == "low_stock_default":
                 settings[key] = int(raw[key])
-            elif key in {"allow_negative_stock", "dgi_certificate_ready"}:
+            elif key in {
+                "allow_negative_stock",
+                "dgi_certificate_ready",
+                "tax_classification_reviewed",
+            }:
                 settings[key] = raw[key] == "1"
             else:
                 settings[key] = raw[key]
@@ -176,12 +181,18 @@ class POSService:
             if not isinstance(data["dgi_certificate_ready"], bool):
                 raise ValidationError("dgi_certificate_ready debe ser verdadero o falso.")
             updates["dgi_certificate_ready"] = "1" if data["dgi_certificate_ready"] else "0"
+        if "tax_classification_reviewed" in data:
+            if not isinstance(data["tax_classification_reviewed"], bool):
+                raise ValidationError("tax_classification_reviewed debe ser verdadero o falso.")
+            updates["tax_classification_reviewed"] = (
+                "1" if data["tax_classification_reviewed"] else "0"
+            )
         if "taxpayer_type" in data:
-            if data["taxpayer_type"] not in {"1", "2"}:
+            if not isinstance(data["taxpayer_type"], str) or data["taxpayer_type"] not in {"1", "2"}:
                 raise ValidationError("taxpayer_type debe ser 1 (natural) o 2 (jurídico).")
             updates["taxpayer_type"] = data["taxpayer_type"]
         if "dgi_environment" in data:
-            if data["dgi_environment"] not in {"test", "production"}:
+            if not isinstance(data["dgi_environment"], str) or data["dgi_environment"] not in {"test", "production"}:
                 raise ValidationError("dgi_environment debe ser test o production.")
             updates["dgi_environment"] = data["dgi_environment"]
         if updates:
@@ -222,6 +233,7 @@ class POSService:
     def _product_dict(row: sqlite3.Row) -> dict[str, Any]:
         item = dict(row)
         item["active"] = bool(item["active"])
+        item["tax_assumed"] = bool(item.get("tax_assumed", 0))
         item["low_stock"] = bool(item["active"] and item["stock"] <= item["min_stock"])
         return item
 
@@ -229,7 +241,7 @@ class POSService:
     def _product_sql() -> str:
         return (
             "SELECT p.id, p.sku, p.name, p.category_id, c.name AS category_name, "
-            "p.price_cents, p.cost_cents, p.stock, p.min_stock, p.tax_code, p.active, "
+            "p.price_cents, p.cost_cents, p.stock, p.min_stock, p.tax_code, p.tax_assumed, p.active, "
             "p.created_at, p.updated_at "
             "FROM products p LEFT JOIN categories c ON c.id = p.category_id "
         )
@@ -323,6 +335,7 @@ class POSService:
                 maximum=10**9,
             )
             values["tax_code"] = _tax_code_value(data.get("tax_code", "01"))
+            values["tax_assumed"] = 0
             values["active"] = 1 if data.get("active", True) else 0
             if not isinstance(data.get("active", True), (bool, int)):
                 raise ValidationError("active debe ser verdadero o falso.")
@@ -346,6 +359,7 @@ class POSService:
                 )
             if "tax_code" in data:
                 values["tax_code"] = _tax_code_value(data["tax_code"])
+                values["tax_assumed"] = 0
             if "active" in data:
                 if not isinstance(data["active"], (bool, int)):
                     raise ValidationError("active debe ser verdadero o falso.")
@@ -362,8 +376,8 @@ class POSService:
                 values["category_id"] = self._check_category(conn, values.get("category_id"))
                 cursor = conn.execute(
                     "INSERT INTO products(sku, name, category_id, price_cents, cost_cents, "
-                    "stock, min_stock, tax_code, active, created_at, updated_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "stock, min_stock, tax_code, tax_assumed, active, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         values["sku"],
                         values["name"],
@@ -373,6 +387,7 @@ class POSService:
                         values["stock"],
                         values["min_stock"],
                         values["tax_code"],
+                        values["tax_assumed"],
                         values["active"],
                         now,
                         now,
@@ -436,7 +451,7 @@ class POSService:
             if delta == 0:
                 raise ValidationError("El ajuste debe ser distinto de cero.")
         reason = data.get("reason")
-        if reason not in MANUAL_STOCK_REASONS:
+        if not isinstance(reason, str) or reason not in MANUAL_STOCK_REASONS:
             raise ValidationError(
                 "La razón debe ser restock, adjustment, loss, return u other."
             )
@@ -513,7 +528,7 @@ class POSService:
         placeholders = ",".join("?" for _ in product_ids)
         with self.db.transaction() as conn:
             rows = conn.execute(
-                f"SELECT id, sku, name, price_cents, cost_cents, stock, tax_code, active "
+                f"SELECT id, sku, name, price_cents, cost_cents, stock, tax_code, tax_assumed, active "
                 f"FROM products WHERE id IN ({placeholders})",
                 product_ids,
             ).fetchall()
@@ -565,6 +580,7 @@ class POSService:
                         "unit_cost_cents": product["cost_cents"],
                         "quantity": quantity,
                         "tax_code": product["tax_code"],
+                        "tax_assumed": product["tax_assumed"],
                         "line_total_cents": line_total,
                     }
                 )
@@ -591,6 +607,20 @@ class POSService:
                 total_cents=total,
                 reference=data.get("payment_reference"),
             )
+            # Manual capture is local. A live network gateway must not be placed
+            # inside this write transaction: use a pending intent/idempotency key
+            # and capture outside SQLite, then finalize and reconcile.
+            if capture.reference and payment in DUPLICATE_CHECKED_RAILS:
+                duplicate = conn.execute(
+                    "SELECT folio FROM sales WHERE payment_rail = ? "
+                    "AND payment_reference = ? COLLATE NOCASE LIMIT 1",
+                    (payment, capture.reference),
+                ).fetchone()
+                if duplicate is not None:
+                    raise ConflictError(
+                        f"La referencia {capture.reference} ya está registrada en la venta {duplicate['folio']}.",
+                        code="duplicate_payment_reference",
+                    )
             next_id = conn.execute(
                 "SELECT COALESCE(MAX(id), 0) + 1 FROM sales"
             ).fetchone()[0]
@@ -617,8 +647,8 @@ class POSService:
             for line in lines:
                 conn.execute(
                     "INSERT INTO sale_items(sale_id, product_id, sku, name, unit_price_cents, "
-                    "unit_cost_cents, quantity, tax_code, line_total_cents) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "unit_cost_cents, quantity, tax_code, tax_assumed, line_total_cents) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         next_id,
                         line["product_id"],
@@ -628,6 +658,7 @@ class POSService:
                         line["unit_cost_cents"],
                         line["quantity"],
                         line["tax_code"],
+                        line["tax_assumed"],
                         line["line_total_cents"],
                     ),
                 )
@@ -709,7 +740,11 @@ class POSService:
                 (sale_id,),
             ).fetchall()
         sale = self._sale_dict(row)
-        sale["items"] = [dict(item) for item in items]
+        sale["items"] = []
+        for item in items:
+            entry = dict(item)
+            entry["tax_assumed"] = bool(entry.get("tax_assumed", 0))
+            sale["items"].append(entry)
         sale["profit_cents"] = (
             sum(
                 (item["unit_price_cents"] - item["unit_cost_cents"]) * item["quantity"]
@@ -728,6 +763,12 @@ class POSService:
             raise ConflictError(
                 "Una venta cancelada no se puede preparar para facturación.",
                 code="sale_not_fiscalizable",
+            )
+        if any(item.get("tax_assumed") for item in sale["items"]):
+            raise ConflictError(
+                "La clasificación de ITBMS de esta venta es anterior a la revisión fiscal. "
+                "Revisa los productos y registra una venta nueva; no se inventará una tasa.",
+                code="tax_classification_review_required",
             )
         return build_fiscal_draft(sale, self.get_settings(), self.clock())
 
@@ -910,7 +951,7 @@ class POSService:
         with self.db.transaction() as conn:
             existing = conn.execute(
                 "SELECT id, sku, name, category_id, price_cents, cost_cents, stock, "
-                "min_stock, tax_code, active FROM products"
+                "min_stock, tax_code, tax_assumed, active FROM products"
             ).fetchall()
             by_sku = {row["sku"].casefold(): dict(row) for row in existing}
             categories = {
@@ -936,10 +977,12 @@ class POSService:
                     )
                     stock = row.stock or 0
                     tax_code = row.tax_code or "01"
+                    tax_assumed = 0 if row.tax_code is not None else 1
                     cursor = conn.execute(
                         "INSERT INTO products(sku, name, category_id, price_cents, "
-                        "cost_cents, stock, min_stock, tax_code, active, created_at, updated_at) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
+                        "cost_cents, stock, min_stock, tax_code, tax_assumed, active, "
+                        "created_at, updated_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
                         (
                             row.sku,
                             row.name,
@@ -949,6 +992,7 @@ class POSService:
                             stock,
                             minimum,
                             tax_code,
+                            tax_assumed,
                             now,
                             now,
                         ),
@@ -970,6 +1014,7 @@ class POSService:
                         "stock": stock,
                         "min_stock": minimum,
                         "tax_code": tax_code,
+                        "tax_assumed": tax_assumed,
                         "active": 1,
                     }
                     inserted += 1
@@ -986,8 +1031,11 @@ class POSService:
                     if row.min_stock is not None and current["min_stock"] != row.min_stock:
                         new_values["min_stock"] = row.min_stock
                         changed = True
-                    if row.tax_code is not None and current["tax_code"] != row.tax_code:
+                    if row.tax_code is not None and (
+                        current["tax_code"] != row.tax_code or current["tax_assumed"]
+                    ):
                         new_values["tax_code"] = row.tax_code
+                        new_values["tax_assumed"] = 0
                         changed = True
                     stock_delta = 0
                     if row.stock is not None and current["stock"] != row.stock:

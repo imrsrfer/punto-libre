@@ -7,7 +7,7 @@ Esta guía es para trasladar **datos propios del negocio** a Punto Libre. No exp
 1. Trabaja primero con una copia. Cierra la caja anterior al terminar el día y sigue el procedimiento de respaldo del proveedor. Guarda el respaldo original en dos lugares; no lo subas a este repositorio.
 2. Confirma con el proveedor o tu asesor qué método oficial de exportación tienes disponible: reporte a Excel/CSV, exportador incluido o una consulta a una copia restaurada de la base. No ejecutes comandos desconocidos contra la base en producción.
 3. Instala Punto Libre en una carpeta de prueba y crea una base nueva. No mezcles el piloto con ventas reales hasta validarlo.
-4. Revisa tus obligaciones fiscales y de conservación de información. La versión 0.2.0 **no emite Facturas Electrónicas de la DGI ni sustituye la contabilidad**; el borrador JSON para PAC no es un comprobante fiscal. Si necesitas facturar, mantén un sistema autorizado para esas funciones.
+4. Revisa tus obligaciones fiscales y de conservación de información. La versión 0.2.1 **no emite Facturas Electrónicas de la DGI ni sustituye la contabilidad**; el borrador JSON para PAC no es un comprobante fiscal. Si necesitas facturar, mantén un sistema autorizado para esas funciones.
 
 ## 2. Exportar productos
 

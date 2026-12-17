@@ -10,7 +10,7 @@ La documentación se consultó el **17 de diciembre de 2026**. Los proveedores p
 
 ## Resumen de estado
 
-| Función | Estado en 0.2.0 | Qué falta para producción |
+| Función | Estado en 0.2.1 | Qué falta para producción |
 | --- | --- | --- |
 | Efectivo | Funcional | — |
 | Yappy | Funcional como **registro de pago confirmado fuera** con referencia obligatoria | Contrato Yappy en Caja o Botón de Pago con credenciales; gateway que verifique la transacción antes de capturar; callback público si aplica |
@@ -106,6 +106,8 @@ La ficha oficial es la referencia normativa; esta guía no reproduce todas sus r
 - Permite capturar el perfil del emisor y del PAC en **Ajustes → Perfil fiscal DGI**.
 - Comprueba que los campos tengan forma razonable y muestra faltantes.
 - Cada producto tiene código de ITBMS y cada línea de venta conserva una copia del código usado.
+- Los productos importados por CSV sin columna ITBMS y los productos/históricos migrados desde versiones anteriores quedan marcados como **ITBMS por revisar**. El borrador PAC se bloquea para esas ventas hasta que el producto se revise y se registre una venta nueva; no se presenta el valor por defecto como una clasificación legal.
+- La lista de preparación exige marcar la confirmación de que el negocio o su contador revisó la clasificación de ITBMS de todos los productos.
 - El borrador fiscal:
   - reparte el descuento del ticket entre las líneas en centavos;
   - calcula base e ITBMS desde el precio de venta con impuesto incluido;
@@ -139,6 +141,11 @@ El borrador sirve para revisar y construir el adaptador. **No debe imprimirse co
 8. Hacer un piloto en homologación con el PAC y obtener su visto bueno. Solo entonces activar `dgi_environment=production`.
 
 Contacto y portal de la DGI: [Factura Electrónica](https://dgi.mef.gob.pa/_7facturaelectronica/). El PAC asignado por el contribuyente es el canal operativo para la recepción de documentos.
+
+## Referencias de pago y gateway vivo
+
+- Las referencias de Yappy, Clave, ACH y transferencia no se pueden repetir dentro de su mismo riel, sin distinguir mayúsculas. La base y el servicio lo comprueban y responden conflicto si se intenta usar una confirmación para dos ventas. Los códigos de aprobación de tarjeta no se fuerzan únicos porque un adquirente podría reutilizarlos.
+- `ManualPaymentGateway` no tiene efectos externos. El hook `PaymentCaptureGateway.capture()` se ejecuta dentro de la transacción SQLite y **no es el lugar adecuado para una llamada de red que capture fondos**. Un gateway vivo debe crear primero una intención pendiente con clave de idempotencia, obtener la confirmación fuera de SQLite, verificar monto/moneda/estado y solo entonces finalizar la venta; si falla la base, debe reconciliar o compensar sin volver a cobrar. Esta cola de intenciones todavía no está implementada.
 
 ## Fuentes consultadas
 

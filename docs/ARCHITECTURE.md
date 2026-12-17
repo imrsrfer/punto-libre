@@ -19,17 +19,17 @@ ThreadingHTTPServer  →  Application  →  POSService
 | Ruta | Responsabilidad |
 | --- | --- |
 | `app.py`, `puntolibre/cli.py` | `serve`, `demo`, `init-db`, `backup`, `fiscal-check` |
-| `puntolibre/db.py` | esquema v2, migración desde v1, transacciones y respaldo SQLite |
+| `puntolibre/db.py` | esquema v3, migraciones desde v1/v2, transacciones y respaldo SQLite |
 | `puntolibre/payments.py` | rieles panameños, gateway de captura manual, verificación HMAC de IPN Yappy |
 | `puntolibre/fiscal.py` | preparación DGI/PAC, ITBMS, reparto de descuentos, borrador JSON |
 | `puntolibre/migration.py` | CSV, importes localizados, alias de columnas y exportación |
 | `puntolibre/service.py` | reglas de productos, existencias, ventas, reportes y ajustes |
 | `puntolibre/server.py` | rutas, JSON, archivos estáticos, validaciones de Host/Origin y cabeceras |
 | `web/index.html`, `styles.css`, `app.js` | interfaz española adaptable; impresión de 80 mm |
-| `tests/test_service.py`, `test_server.py`, `test_panama.py` | 50 pruebas unitarias y HTTP |
+| `tests/test_service.py`, `test_server.py`, `test_panama.py` | 52 pruebas unitarias y HTTP |
 | `tests/dom_smoke.mjs` | prueba opcional de la interfaz real en jsdom |
 
-## Modelo de datos v2
+## Modelo de datos v3
 
 Todo el dinero se guarda en **centavos enteros**; las cantidades son enteras.
 
@@ -40,11 +40,11 @@ categories 1 ──< products 1 ──< inventory_movements
 settings (clave/valor)
 ```
 
-- `products.sku` es único sin distinguir mayúsculas. El producto incluye `tax_code` (`00` exento, `01` ITBMS 7%, `02` 10%, `03` 15%), precio, costo, mínimo y estado activo.
+- `products.sku` es único sin distinguir mayúsculas. El producto incluye `tax_code` (`00` exento, `01` ITBMS 7%, `02` 10%, `03` 15%), `tax_assumed` (clasificación pendiente de revisión), precio, costo, mínimo y estado activo.
 - `products.stock` es el saldo actual; `inventory_movements` explica cada cambio (`initial`, `sale`, `sale_void`, `restock`, `adjustment`, `loss`, `return`, `other`, `import`).
-- `sales` conserva totales, forma de pago, referencia, estado y cancelación. `sale_items` congela SKU, nombre, precio, costo y código de ITBMS al momento de la venta.
-- Para compatibilidad con bases 0.1, la columna histórica `sales.payment_method` mantiene la clase de liquidación (`cash`, `card`, `transfer`). El riel real se guarda en `payment_rail`: `yappy`, `clave`, `card`, `ach`, `transfer` o `cash`. La API expone en `payment_method` el riel efectivo. Una base v1 se migra con `ALTER TABLE` idempotente sin borrar ventas.
-- `sales.payment_reference` es la referencia de confirmación. Es obligatoria para todos los métodos distintos de efectivo.
+- `sales` conserva totales, forma de pago, referencia, estado y cancelación. `sale_items` congela SKU, nombre, precio, costo, código de ITBMS y `tax_assumed` al momento de la venta. Un producto importado por CSV sin columna ITBMS también queda pendiente de revisión.
+- Para compatibilidad con bases 0.1, la columna histórica `sales.payment_method` mantiene la clase de liquidación (`cash`, `card`, `transfer`). El riel real se guarda en `payment_rail`: `yappy`, `clave`, `card`, `ach`, `transfer` o `cash`. La API expone en `payment_method` el riel efectivo. Una base v1/v2 se migra con `ALTER TABLE` idempotente sin borrar ventas; sus filas existentes se marcan con `tax_assumed=1` y no se presentan como clasificación fiscal revisada.
+- `sales.payment_reference` es la referencia de confirmación. Es obligatoria para todos los métodos distintos de efectivo. La misma referencia no puede repetirse, sin distinguir mayúsculas, dentro de Yappy, Clave, ACH o transferencia; un trigger y una comprobación dentro de la transacción devuelven conflicto 409. Los códigos de aprobación de tarjeta quedan fuera de esa unicidad porque un adquirente podría reutilizarlos.
 - La base usa `foreign_keys=ON`, WAL y tiempo de espera de bloqueo. Cada petición abre su propia conexión; las escrituras usan `BEGIN IMMEDIATE`.
 
 ## Ventas, existencias y cancelaciones
@@ -61,14 +61,14 @@ Rieles disponibles: `cash`, `yappy`, `clave`, `card`, `ach`, `transfer`. En la i
 
 1. El cajero elige el riel.
 2. Si no es efectivo, muestra la etiqueta y el texto de ayuda correspondientes y exige una referencia de 1 a 80 caracteres imprimibles.
-3. El servicio valida y guarda la referencia junto con la venta; el ticket, historial y reportes la muestran.
+3. El servicio valida, rechaza referencias ya usadas para el mismo riel cuando corresponde y guarda la referencia junto con la venta; el ticket, historial y reportes la muestran.
 4. `fiscal-draft` y `fiscal-readiness` permiten preparar la facturación usando esos datos.
 
-El código incluye `verify_yappy_ipn_hash`, que implementa la regla publicada por Banco General para el hash del aviso IPN del Botón de Pago. Es una utilidad para un futuro endpoint público; la aplicación local no recibe conexiones de Internet ni marca pagos como confirmados a partir de una notificación entrante. Para una integración viva se debe implementar un gateway que verifique en el banco la transacción y su monto antes de capturarla. Ver [PANAMA.md](PANAMA.md).
+El código incluye `verify_yappy_ipn_hash`, que implementa la regla publicada por Banco General para el hash del aviso IPN del Botón de Pago. Es una utilidad para un futuro endpoint público; la aplicación local no recibe conexiones de Internet ni marca pagos como confirmados a partir de una notificación entrante. Para una integración viva se debe implementar un gateway que verifique en el banco la transacción y su monto antes de capturarla. El hook actual se ejecuta dentro de la transacción SQLite y solo es adecuado para captura manual o verificación idempotente sin efectos de red; una API que inicia o captura fondos necesita primero una intención pendiente con clave de idempotencia, captura fuera de SQLite y finalización/conciliación posterior. Ver [PANAMA.md](PANAMA.md).
 
 ## Preparación DGI/PAC
 
-`fiscal_readiness(settings)` devuelve una lista de requisitos: RUC y DV, tipo de contribuyente, razón social, dirección, teléfono, correo, sucursal, punto de facturación, código y nombres de ubicación DGI, ambiente, proveedor y endpoint del PAC, y confirmación de certificado/credenciales configurados fuera de la aplicación. No valida el RUC contra la DGI ni verifica un certificado.
+`fiscal_readiness(settings)` devuelve una lista de requisitos: RUC y DV, tipo de contribuyente, razón social, dirección, teléfono, correo, sucursal, punto de facturación, código y nombres de ubicación DGI, ambiente, proveedor y endpoint del PAC, confirmación de que la clasificación de ITBMS fue revisada por el negocio/contador y confirmación de certificado/credenciales configurados fuera de la aplicación. No valida el RUC contra la DGI ni verifica un certificado.
 
 `build_fiscal_draft(sale, settings)` produce `puntolibre.panama-dgi-draft/v1`:
 
@@ -79,6 +79,8 @@ El código incluye `verify_yappy_ipn_hash`, que implementa la regla publicada po
 - base e ITBMS calculados desde el precio de venta con ITBMS incluido: `base = redondear(total / (1 + tasa))`, `ITBMS = total − base`;
 - pago, referencia, datos del PAC y faltantes de preparación;
 - `official_document: false`, `number: null`, `cufe: null` y un aviso explícito.
+
+Si la venta contiene una línea con `tax_assumed=true`, el servicio rechaza el borrador con `tax_classification_review_required` en lugar de presentar el 7% migrado como un dato fiscal real. El cajero debe revisar el producto en Inventario (elegir su ITBMS y guardar) y registrar una venta nueva; un histórico migrado no se reescribe silenciosamente. En los productos nuevos revisados, el borrador se genera con normalidad.
 
 **No es una Factura Electrónica oficial.** No genera el XML del esquema DGI, no produce CUFE, no firma con certificado, no asigna numeración fiscal, no llama servicios web y no implementa anulación, eventos, contingencia ni notas. Es la entrada estable para un adaptador PAC que hará esas tareas con los esquemas y credenciales que entregue el proveedor.
 
@@ -123,20 +125,21 @@ python -m unittest discover -s tests -v
 npm run test:dom
 ```
 
-Resultado observado: **50 pruebas Python pasan**:
+Resultado observado: **52 pruebas Python pasan**:
 
 - productos, SKU duplicado, validación, archivo, existencia inicial y movimientos;
+- entradas enum con tipos JSON no hashables devuelven validación y no un error 500;
 - ITBMS por producto, alias y rechazo de códigos inválidos;
-- venta en efectivo con descuento y cambio; tarjeta/transferencia con referencia; Yappy y Clave separados en reportes; referencias obligatorias y límites; hash IPN Yappy según la regla publicada;
+- venta en efectivo con descuento y cambio; tarjeta/transferencia con referencia; Yappy y Clave separados en reportes; referencias obligatorias y límites; rechazo de referencia duplicada por riel sin bloquear códigos de tarjeta; hash IPN Yappy según la regla publicada;
 - carrito duplicado, stock insuficiente, pago insuficiente, producto archivado y descuento inválido con reversión completa;
 - cancelación una sola vez, reposición y exclusión de reportes;
 - privacidad de ventas, reportes por pago, ingreso neto por producto y redondeo mitad arriba;
 - borrador fiscal con ITBMS mixto, descuento asignado por línea, totales que cuadran y aviso de no ser documento oficial; venta cancelada sin borrador;
-- lista de preparación DGI, endpoint inválido, CSV de ITBMS y migración v1→v2 sin perder ventas;
+- lista de preparación DGI con confirmación de revisión de ITBMS, endpoint inválido, CSV de ITBMS, migración v1→v3 sin perder ventas y bloqueo del borrador de históricos sin revisar;
 - respaldo íntegro, semilla demo idempotente y búsqueda literal de `%`/`_`;
 - servidor HTTP real con CSP, `nosniff`, bloqueo de traversal, Host/Origin/Sec-Fetch-Site, Content-Type, 405/Allow, 413 drenado, límite CSV separado, importación/exportación, respaldo y flujo producto→venta→cancelación.
 
-Prueba de interfaz: `tests/dom_smoke.mjs` carga el HTML/JS reales desde un servidor demo en `jsdom` y completó con éxito: catálogo inicial; venta en efectivo con descuento/cambio; ticket e impresión simulada; historial y cancelación; **venta Yappy con referencia obligatoria y vista del borrador fiscal**; reportes; producto con carga HTML maliciosa mostrada como texto; ajuste de existencia; importación CSV con alias; guardado de ajustes; actualización de la preparación DGI; respaldo. `jsdom` no implementa `showModal()` ni `Blob.text()`, así que la prueba aporta equivalentes mínimos; no evalúa diseño CSS.
+Prueba de interfaz: `tests/dom_smoke.mjs` carga el HTML/JS reales desde un servidor demo en `jsdom` y completó con éxito: catálogo inicial; venta en efectivo con descuento/cambio; ticket e impresión simulada; historial y cancelación; **venta Yappy con referencia obligatoria y vista del borrador fiscal**; reportes; producto con carga HTML maliciosa mostrada como texto; ajuste de existencia; importación CSV con alias; guardado de ajustes; actualización de la preparación DGI incluida la confirmación de revisión de ITBMS; respaldo. `jsdom` no implementa `showModal()` ni `Blob.text()`, así que la prueba aporta equivalentes mínimos; no evalúa diseño CSS.
 
 **No se completó una pasada de navegador real con capturas.** El Chrome headless no pudo iniciarse dentro del sandbox de shell (canales Windows/Mojo denegados) y el acceso CUA al navegador de escritorio expiró sin aprobación. Por eso no se afirma haber verificado visualmente breakpoints, impresión física, diálogos nativos ni accesibilidad con lector de pantalla. Antes de producción conviene abrir la aplicación en Chrome/Edge/Firefox real y revisar escritorio y móvil.
 

@@ -830,7 +830,14 @@ function renderInventory() {
           h("small", { text: product.min_stock > 0 ? `Mínimo ${product.min_stock}` : "Sin mínimo" })
         ),
         h("td", { text: product.category_name || "Sin categoría" }),
-        h("td", {}, h("span", { class: "badge is-neutral", text: TAX_LABELS[product.tax_code] || product.tax_code })),
+        h(
+          "td",
+          {},
+          h("span", {
+            class: `badge ${product.tax_assumed ? "is-low" : "is-neutral"}`,
+            text: product.tax_assumed ? "Por revisar" : TAX_LABELS[product.tax_code] || product.tax_code,
+          })
+        ),
         h("td", { class: "num", text: money(product.price_cents) }),
         h("td", { class: "num", text: money(product.cost_cents) }),
         h(
@@ -891,6 +898,7 @@ function openNewProduct() {
   $("#product-price").value = "";
   $("#product-cost").value = "0";
   $("#product-tax-code").value = "01";
+  $("#product-tax-review-note").hidden = true;
   $("#product-stock").value = "0";
   $("#product-min-stock").value = String(state.settings.low_stock_default);
   $("#product-active").checked = true;
@@ -914,6 +922,7 @@ function openEditProduct(productId) {
   $("#product-price").value = (product.price_cents / 100).toFixed(2);
   $("#product-cost").value = (product.cost_cents / 100).toFixed(2);
   $("#product-tax-code").value = product.tax_code || "01";
+  $("#product-tax-review-note").hidden = !product.tax_assumed;
   $("#product-stock").value = String(product.stock);
   $("#product-min-stock").value = String(product.min_stock);
   $("#product-active").checked = product.active;
@@ -1593,6 +1602,7 @@ function renderSettingsForm() {
   $("#setting-dgi-pac-provider").value = settings.dgi_pac_provider;
   $("#setting-dgi-pac-endpoint").value = settings.dgi_pac_endpoint;
   $("#setting-dgi-cert-ready").checked = settings.dgi_certificate_ready;
+  $("#setting-tax-reviewed").checked = settings.tax_classification_reviewed;
 }
 
 async function submitSettingsForm(event) {
@@ -1633,6 +1643,7 @@ async function submitSettingsForm(event) {
           dgi_pac_provider: $("#setting-dgi-pac-provider").value.trim(),
           dgi_pac_endpoint: $("#setting-dgi-pac-endpoint").value.trim(),
           dgi_certificate_ready: $("#setting-dgi-cert-ready").checked,
+          tax_classification_reviewed: $("#setting-tax-reviewed").checked,
         },
       });
     } finally {

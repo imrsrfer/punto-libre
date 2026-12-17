@@ -253,6 +253,8 @@ try {
   setValue($("#setting-dgi-pac-endpoint"), "https://pac.example.pa/recepcion");
   $("#setting-dgi-cert-ready").checked = true;
   $("#setting-dgi-cert-ready").dispatchEvent(new window.Event("change", { bubbles: true }));
+  $("#setting-tax-reviewed").checked = true;
+  $("#setting-tax-reviewed").dispatchEvent(new window.Event("change", { bubbles: true }));
   click($('#settings-form button[type="submit"]'));
   await waitFor(() => $("#store-name-top").textContent === "Abarrotes Prueba", "store name update");
   assert.equal(document.title, "Abarrotes Prueba · Punto Libre");

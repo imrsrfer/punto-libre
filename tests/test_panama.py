@@ -59,7 +59,18 @@ class PanamaServiceTestCase(unittest.TestCase):
         self.assertEqual(settings["taxpayer_type"], "2")
         self.assertEqual(settings["dgi_environment"], "test")
         self.assertFalse(settings["dgi_certificate_ready"])
-        self.assertEqual(self.product("T1", "Producto", 100)["tax_code"], "01")
+        self.assertFalse(settings["tax_classification_reviewed"])
+        product = self.product("T1", "Producto", 100)
+        self.assertEqual(product["tax_code"], "01")
+        self.assertFalse(product["tax_assumed"])
+
+    def test_unhashable_enum_inputs_are_validation_errors_not_500s(self) -> None:
+        for payload in ({"dgi_environment": []}, {"taxpayer_type": {}}, {"taxpayer_type": ["2"]}):
+            with self.assertRaises(ValidationError):
+                self.service.update_settings(payload)
+        product = self.product("T1", "Producto", 100)
+        with self.assertRaises(ValidationError):
+            self.service.adjust_stock(product["id"], {"delta": 1, "reason": []})
 
     def test_tax_code_aliases_and_validation(self) -> None:
         for raw, expected in (
@@ -120,6 +131,46 @@ class PanamaServiceTestCase(unittest.TestCase):
         self.assertEqual(by_method["clave"]["total_cents"], 2000)
         self.assertNotIn("transfer", by_method)
         self.assertNotIn("card", by_method)
+
+    def test_duplicate_electronic_confirmation_references_are_rejected(self) -> None:
+        product = self.product("P1", "Arroz", 1000)
+        self.service.create_sale(
+            {
+                "items": [{"product_id": product["id"], "quantity": 1}],
+                "payment_method": "yappy",
+                "payment_reference": "YAPPY-UNIQUE-1",
+            }
+        )
+        with self.assertRaises(ConflictError) as caught:
+            self.service.create_sale(
+                {
+                    "items": [{"product_id": product["id"], "quantity": 1}],
+                    "payment_method": "yappy",
+                    "payment_reference": "yappy-unique-1",
+                }
+            )
+        self.assertEqual(caught.exception.code, "duplicate_payment_reference")
+        self.assertEqual(self.service.get_product(product["id"])["stock"], 9)
+        self.assertEqual(len(self.service.list_sales()), 1)
+        # The same text on a different rail is a different confirmation; card
+        # approval codes are not forced unique because acquirers may reuse them.
+        ach = self.service.create_sale(
+            {
+                "items": [{"product_id": product["id"], "quantity": 1}],
+                "payment_method": "ach",
+                "payment_reference": "YAPPY-UNIQUE-1",
+            }
+        )
+        self.assertEqual(ach["payment_method"], "ach")
+        for expected_folio in ("V-000003", "V-000004"):
+            card = self.service.create_sale(
+                {
+                    "items": [{"product_id": product["id"], "quantity": 1}],
+                    "payment_method": "card",
+                    "payment_reference": "AUTH-REUSED",
+                }
+            )
+            self.assertEqual(card["folio"], expected_folio)
 
     def test_electronic_reference_validation(self) -> None:
         product = self.product("P1", "Arroz", 1000)
@@ -195,6 +246,7 @@ class PanamaServiceTestCase(unittest.TestCase):
         default = self.service.get_fiscal_readiness()
         self.assertFalse(default["ready"])
         self.assertIn("ruc", default["missing"])
+        self.assertIn("tax_classification_reviewed", default["missing"])
         configured = self.service.update_settings(
             {
                 "store_name": "Abarrotes Panamá",
@@ -215,6 +267,7 @@ class PanamaServiceTestCase(unittest.TestCase):
                 "dgi_pac_provider": "PAC de prueba",
                 "dgi_pac_endpoint": "https://pac.example.pa/recepcion",
                 "dgi_certificate_ready": True,
+                "tax_classification_reviewed": True,
             }
         )
         self.assertEqual(configured["country_code"], "PA")
@@ -297,16 +350,22 @@ class PanamaServiceTestCase(unittest.TestCase):
 
     def test_csv_itbms_alias_and_invalid_code(self) -> None:
         imported = self.service.import_products_csv(
-            "sku,nombre,precio,itbms\nA1,Exento,10.00,0%\nA2,General,10.00,7%\n"
+            "sku,nombre,precio,itbms\nA1,Exento,10.00,0%\nA2,General,10.00,7%\nA3,Sin revisar,10.00,\n"
         )
-        self.assertEqual(imported["inserted"], 2)
+        self.assertEqual(imported["inserted"], 3)
         by_sku = {product["sku"]: product for product in self.service.list_products()}
         self.assertEqual(by_sku["A1"]["tax_code"], "00")
+        self.assertFalse(by_sku["A1"]["tax_assumed"])
         self.assertEqual(by_sku["A2"]["tax_code"], "01")
+        self.assertEqual(by_sku["A3"]["tax_code"], "01")
+        self.assertTrue(by_sku["A3"]["tax_assumed"])
         with self.assertRaises(ImportValidationError) as caught:
             self.service.import_products_csv("sku,nombre,precio,itbms\nA3,Mal,10.00,99\n")
         self.assertIn("ITBMS", caught.exception.details[0]["message"])
-        self.assertEqual(len(self.service.list_products()), 2)
+        self.assertEqual(len(self.service.list_products()), 3)
+        # Supplying the tax code on a later import marks the row as reviewed.
+        self.service.import_products_csv("sku,nombre,precio,itbms\nA3,Revisado,10.00,00\n")
+        self.assertFalse(self.service.list_products(query="A3")[0]["tax_assumed"])
 
 
 class LegacyMigrationTestCase(unittest.TestCase):
@@ -360,13 +419,19 @@ class LegacyMigrationTestCase(unittest.TestCase):
         service = POSService(db)
         self.assertEqual(service.get_settings()["store_name"], "Tienda anterior")
         self.assertEqual(service.get_settings()["country_code"], "PA")
-        self.assertEqual(service.get_product(1)["tax_code"], "01")
+        migrated_product = service.get_product(1)
+        self.assertEqual(migrated_product["tax_code"], "01")
+        self.assertTrue(migrated_product["tax_assumed"])
         old_sale = service.get_sale(1)
         self.assertEqual(old_sale["payment_method"], "transfer")
         self.assertEqual(old_sale["payment_reference"], "")
         self.assertEqual(old_sale["items"][0]["tax_code"], "01")
+        self.assertTrue(old_sale["items"][0]["tax_assumed"])
+        with self.assertRaises(ConflictError) as caught:
+            service.fiscal_draft(1)
+        self.assertEqual(caught.exception.code, "tax_classification_review_required")
         with db.read() as conn:
-            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 2)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 3)
             columns = {row["name"] for row in conn.execute("PRAGMA table_info(sales)")}
         self.assertTrue({"payment_rail", "payment_reference"}.issubset(columns))
         # A migrated database accepts the new rails immediately.
@@ -378,6 +443,22 @@ class LegacyMigrationTestCase(unittest.TestCase):
             }
         )
         self.assertEqual(sale["payment_method"], "yappy")
+        with self.assertRaises(ConflictError) as caught:
+            service.fiscal_draft(sale["id"])
+        self.assertEqual(caught.exception.code, "tax_classification_review_required")
+        reviewed = service.update_product(1, {"tax_code": "00"})
+        self.assertFalse(reviewed["tax_assumed"])
+        self.assertEqual(reviewed["tax_code"], "00")
+        reviewed_sale = service.create_sale(
+            {
+                "items": [{"product_id": 1, "quantity": 1}],
+                "payment_method": "yappy",
+                "payment_reference": "YAPPY-OLD-02",
+            }
+        )
+        draft = service.fiscal_draft(reviewed_sale["id"])
+        self.assertEqual(draft["items"][0]["tax_code"], "00")
+        self.assertEqual(draft["totals"]["itbms_cents"], 0)
 
 
 class PanamaServerTestCase(unittest.TestCase):
@@ -423,6 +504,10 @@ class PanamaServerTestCase(unittest.TestCase):
         return response, json.loads(raw.decode("utf-8"))
 
     def test_panama_http_flow_and_fiscal_endpoints(self) -> None:
+        for bad_settings in ({"dgi_environment": []}, {"taxpayer_type": {}}):
+            response, payload = self.json_request("PUT", "/api/settings", bad_settings)
+            self.assertEqual(response.status, 400)
+            self.assertEqual(payload["error"]["code"], "validation_error")
         response, readiness = self.json_request("GET", "/api/fiscal/readiness")
         self.assertEqual(response.status, 200)
         self.assertFalse(readiness["ready"])

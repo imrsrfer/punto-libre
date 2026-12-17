@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 DEFAULT_SETTINGS: dict[str, str] = {
     "store_name": "Mi tienda",
@@ -36,6 +36,7 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "dgi_pac_provider": "",
     "dgi_pac_endpoint": "",
     "dgi_certificate_ready": "0",
+    "tax_classification_reviewed": "0",
 }
 
 SCHEMA_SQL = """
@@ -59,6 +60,7 @@ CREATE TABLE IF NOT EXISTS products (
     stock INTEGER NOT NULL DEFAULT 0,
     min_stock INTEGER NOT NULL DEFAULT 0 CHECK (min_stock >= 0),
     tax_code TEXT NOT NULL DEFAULT '01' CHECK (tax_code IN ('00', '01', '02', '03')),
+    tax_assumed INTEGER NOT NULL DEFAULT 0 CHECK (tax_assumed IN (0, 1)),
     active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -91,6 +93,7 @@ CREATE TABLE IF NOT EXISTS sale_items (
     unit_cost_cents INTEGER NOT NULL CHECK (unit_cost_cents >= 0),
     quantity INTEGER NOT NULL CHECK (quantity > 0),
     tax_code TEXT NOT NULL DEFAULT '01' CHECK (tax_code IN ('00', '01', '02', '03')),
+    tax_assumed INTEGER NOT NULL DEFAULT 0 CHECK (tax_assumed IN (0, 1)),
     line_total_cents INTEGER NOT NULL CHECK (line_total_cents >= 0)
 );
 
@@ -171,7 +174,45 @@ class Database:
                     "tax_code",
                     "TEXT NOT NULL DEFAULT '01' CHECK (tax_code IN ('00', '01', '02', '03'))",
                 )
+            if version < 3:
+                self._add_column_if_missing(
+                    conn,
+                    "products",
+                    "tax_assumed",
+                    "INTEGER NOT NULL DEFAULT 0 CHECK (tax_assumed IN (0, 1))",
+                )
+                self._add_column_if_missing(
+                    conn,
+                    "sale_items",
+                    "tax_assumed",
+                    "INTEGER NOT NULL DEFAULT 0 CHECK (tax_assumed IN (0, 1))",
+                )
+                if version > 0:
+                    # Existing rows predate explicit tax review. Do not let the
+                    # migration's default ITBMS code masquerade as reviewed data.
+                    conn.execute("UPDATE products SET tax_assumed = 1")
+                    conn.execute("UPDATE sale_items SET tax_assumed = 1")
             conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_sales_reference "
+                "ON sales(payment_rail, payment_reference)"
+            )
+            conn.execute(
+                """
+                CREATE TRIGGER IF NOT EXISTS trg_sales_unique_confirmation
+                BEFORE INSERT ON sales
+                WHEN NEW.payment_reference <> ''
+                  AND NEW.payment_rail IN ('yappy', 'clave', 'ach', 'transfer')
+                  AND EXISTS (
+                      SELECT 1 FROM sales
+                      WHERE payment_rail = NEW.payment_rail
+                        AND payment_reference = NEW.payment_reference COLLATE NOCASE
+                  )
+                BEGIN
+                    SELECT RAISE(ABORT, 'duplicate_payment_reference');
+                END
+                """
+            )
             for key, value in DEFAULT_SETTINGS.items():
                 conn.execute(
                     "INSERT OR IGNORE INTO settings(key, value) VALUES (?, ?)", (key, value)

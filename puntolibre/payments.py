@@ -32,6 +32,9 @@ LEGACY_PAYMENT_CLASS = {
     "ach": "transfer",
     "transfer": "transfer",
 }
+# Provider references for these rails identify a single confirmed payment. Card
+# approval codes are intentionally excluded because acquirers may reuse them.
+DUPLICATE_CHECKED_RAILS = frozenset({"clave", "yappy", "ach", "transfer"})
 
 
 @dataclass(frozen=True)
@@ -41,11 +44,14 @@ class PaymentCapture:
 
 
 class PaymentCaptureGateway(Protocol):
-    """Authorizes a payment that is already confirmed at the edge.
+    """Confirms an already-captured payment without external network side effects.
 
-    A future API-backed gateway (for example a Banco General Yappy en Caja
-    integration) must verify the provider transaction before returning. It must
-    never mark an unconfirmed intent as captured.
+    This hook is invoked inside the SQLite write transaction. It is suitable for
+    the local manual record and for a read-only, idempotent provider verification
+    only. A network gateway that *initiates* or captures funds (for example a
+    Banco General Yappy en Caja checkout) needs a different flow: persist a
+    pending intent with an idempotency key, capture outside SQLite, then finalize
+    and reconcile. Never put an unconfirmed or non-idempotent capture here.
     """
 
     def capture(

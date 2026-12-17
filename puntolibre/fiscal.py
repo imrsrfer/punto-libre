@@ -123,6 +123,7 @@ def fiscal_readiness(settings: dict[str, Any]) -> dict[str, Any]:
     pac_provider = str(settings.get("dgi_pac_provider") or "").strip()
     pac_endpoint = str(settings.get("dgi_pac_endpoint") or "").strip()
     certificate_ready = bool(settings.get("dgi_certificate_ready"))
+    tax_reviewed = bool(settings.get("tax_classification_reviewed"))
     try:
         parsed_endpoint = urlsplit(pac_endpoint) if pac_endpoint else None
     except ValueError:
@@ -159,6 +160,8 @@ def fiscal_readiness(settings: dict[str, Any]) -> dict[str, Any]:
     _check(checks, "pac_endpoint", "Endpoint del PAC",
            parsed_endpoint is not None and parsed_endpoint.scheme in {"http", "https"} and bool(parsed_endpoint.netloc),
            "URL del servicio de recepción del PAC (normalmente HTTPS y autenticación mutua).")
+    _check(checks, "tax_classification_reviewed", "Clasificación de ITBMS revisada",
+           tax_reviewed, "Confirma que el negocio o su contador revisó los códigos de ITBMS de todos los productos, incluidos los migrados.")
     _check(checks, "certificate_ready", "Certificado y credenciales del PAC",
            certificate_ready, "Marca esta casilla solo cuando el certificado digital y las credenciales estén configurados fuera de Punto Libre.")
     missing = [check["id"] for check in checks if not check["ok"]]

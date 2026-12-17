@@ -57,7 +57,7 @@
         </div>
         <footer class="sidebar-footer">
           <span>Software libre</span>
-          <span>v0.2.0</span>
+          <span>v0.2.1</span>
         </footer>
       </aside>
 
@@ -436,6 +436,13 @@
                     <small>Márcalo solo cuando existan un certificado válido y credenciales configuradas fuera de Punto Libre. Esta aplicación aún no los solicita ni los almacena.</small>
                   </span>
                 </label>
+                <label class="switch-row">
+                  <input id="setting-tax-reviewed" type="checkbox">
+                  <span>
+                    <strong>Clasificación de ITBMS revisada por el negocio o contador</strong>
+                    <small>Confirma que revisaste la tasa de cada producto, incluidos los migrados. Punto Libre no determina por ti la clasificación fiscal correcta.</small>
+                  </span>
+                </label>
                 <div class="form-actions">
                   <button type="submit" class="btn btn-primary">Guardar ajustes</button>
                 </div>
@@ -527,6 +534,7 @@
           </label>
         </div>
         <p class="form-note" id="product-stock-note" hidden>La existencia se modifica con un ajuste de inventario para conservar el historial.</p>
+        <p class="form-note" id="product-tax-review-note" hidden>Este producto viene de una base anterior y su ITBMS está pendiente de revisión. Elige la clasificación correcta y guarda para marcarla como revisada.</p>
         <div class="form-error" id="product-form-error" role="alert" hidden></div>
         <div class="modal-actions">
           <button type="button" class="btn btn-secondary" data-close>Cancelar</button>

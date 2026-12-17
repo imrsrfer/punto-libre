@@ -213,7 +213,7 @@ class Application:
         s = self.service
 
         if path == "/api/health" and method == "GET":
-            return json_response(200, {"status": "ok", "version": "0.2.0"})
+            return json_response(200, {"status": "ok", "version": "0.2.1"})
 
         if path == "/api/bootstrap" and method == "GET":
             return json_response(

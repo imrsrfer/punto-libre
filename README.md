@@ -6,12 +6,12 @@ Un punto de venta pequeño, local y de código abierto para abarrotes y tiendas 
 
 ## Estado
 
-Esta es la versión **0.2.0**, una base funcional para una sola caja y un solo negocio en Panamá. Sirve para cobrar, llevar inventario y preparar datos para pagos locales y facturación electrónica, pero **todavía no es una solución certificada por la DGI ni un reemplazo completo de un sistema comercial**. La lista de brechas está más abajo y es deliberadamente explícita.
+Esta es la versión **0.2.1**, una base funcional para una sola caja y un solo negocio en Panamá. Sirve para cobrar, llevar inventario y preparar datos para pagos locales y facturación electrónica, pero **todavía no es una solución certificada por la DGI ni un reemplazo completo de un sistema comercial**. La lista de brechas está más abajo y es deliberadamente explícita.
 
 ## Lo que ya hace
 
 - **Caja:** búsqueda por nombre o código de barras/SKU, lector de código que termina con Enter, tarjetas de producto, carrito con cantidades, descuento por ticket, cálculo de cambio y ticket imprimible de 80 mm.
-- **Pagos panameños:** efectivo, **Yappy**, **Clave**, tarjeta, **ACH Directo** y transferencia. Los cobros electrónicos se confirman en la app, terminal o banca del banco y se registra una referencia obligatoria por venta; el reporte separa cada riel.
+- **Pagos panameños:** efectivo, **Yappy**, **Clave**, tarjeta, **ACH Directo** y transferencia. Los cobros electrónicos se confirman en la app, terminal o banca del banco y se registra una referencia obligatoria por venta; el reporte separa cada riel y no permite reutilizar la misma referencia en Yappy, Clave, ACH o transferencia.
 - **Inventario con ITBMS:** alta y edición de productos y categorías, código de tratamiento de ITBMS (exento, 7%, 10% o 15%), existencia inicial, stock mínimo, alertas de stock bajo, archivado sin perder historial y ajustes manuales con motivo y nota.
 - **Auditoría de existencias:** cada venta, cancelación, carga inicial, importación y ajuste genera un movimiento. La existencia no se puede cambiar desde la edición normal del producto.
 - **Historial:** ventas por periodo y estado, detalle con precios y costos congelados al momento de la venta, cancelación con reposición de inventario y protección contra doble cancelación.
@@ -19,7 +19,7 @@ Esta es la versión **0.2.0**, una base funcional para una sola caja y un solo n
 - **Importación/exportación CSV:** carga masiva y actualización por SKU con validación atómica; exportación compatible con Excel.
 - **Ajustes y respaldo:** datos del negocio para el ticket, perfil fiscal de Panamá (RUC/DV, razón social, sucursal, punto de facturación, ubicación DGI y PAC), política de stock negativo solo para ventas y respaldo consistente mediante la API de respaldo de SQLite.
 - **Preparación DGI/PAC:** lista de verificación fiscal, borrador JSON por venta con desglose de base e ITBMS, referencia de pago y datos del emisor, y descarga del borrador para alimentar un adaptador PAC.
-- **Base de datos actualizable:** la versión 0.2 migra automáticamente bases 0.1 sin perder ventas y les agrega los campos fiscales y de pago nuevos.
+- **Base de datos actualizable:** la versión 0.2.1 migra automáticamente bases 0.1/0.2 sin perder ventas, agrega los campos fiscales y de pago nuevos y marca los productos e históricos anteriores como **ITBMS por revisar**. El borrador PAC no inventa una tasa para esas ventas hasta que se revise la clasificación.
 - **Interfaz adaptable:** escritorio y móvil, sin recursos remotos ni fuentes externas.
 
 ## Lo que todavía no hace
@@ -62,7 +62,7 @@ node --check web\app.js
 python app.py fiscal-check --db .runtime\demo.db
 ```
 
-La suite actual tiene 50 pruebas: reglas de negocio, importación CSV, consistencia del respaldo, recorridos HTTP reales con protecciones de origen, métodos y rutas estáticas, métodos de pago panameños, verificación del hash IPN documentado por Yappy, cálculo de ITBMS, borrador fiscal y migración de una base 0.1. Consulta [Arquitectura y pruebas](docs/ARCHITECTURE.md).
+La suite actual tiene 52 pruebas: reglas de negocio, importación CSV, consistencia del respaldo, recorridos HTTP reales con protecciones de origen, métodos y rutas estáticas, métodos de pago panameños, referencias duplicadas, entradas JSON inválidas, verificación del hash IPN documentado por Yappy, cálculo de ITBMS, borrador fiscal y migración de una base 0.1. Consulta [Arquitectura y pruebas](docs/ARCHITECTURE.md).
 
 Opcionalmente, una prueba de humo de la interfaz ejecuta el HTML y el JavaScript reales en `jsdom` contra el servidor local (no evalúa diseño visual). Requiere Node.js y `npm install` una sola vez:
 
