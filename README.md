@@ -30,7 +30,8 @@ Para una operación real conviene mantener el sistema anterior mientras se valid
 Requisitos: Python 3.11 o posterior (probado con Python 3.15) y un navegador moderno. No hay dependencias de Python ni de JavaScript para ejecutar la aplicación.
 
 ```powershell
-cd C:\Users\Fernando\Desktop\S2PRO\punto-libre
+git clone https://github.com/imrsrfer/punto-libre.git
+cd punto-libre
 
 # Opcional: 12 productos inventados para probar
 python app.py demo --db .runtime\demo.db
