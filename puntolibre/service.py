@@ -1,0 +1,969 @@
+"""Business rules for products, stock, sales, reports, and settings."""
+
+from __future__ import annotations
+
+import re
+import sqlite3
+from collections.abc import Callable
+from datetime import date, datetime
+from pathlib import Path
+from typing import Any
+
+from .db import DEFAULT_SETTINGS, Database, utc_now
+from .errors import (
+    ConflictError,
+    InsufficientPaymentError,
+    InsufficientStockError,
+    NotFoundError,
+    ValidationError,
+)
+from .migration import parse_products_csv, products_to_csv
+
+PAYMENT_METHODS = ("cash", "card", "transfer")
+PAYMENT_LABELS = {"cash": "Efectivo", "card": "Tarjeta", "transfer": "Transferencia"}
+MANUAL_STOCK_REASONS = {"restock", "adjustment", "loss", "return", "other"}
+DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _now() -> str:
+    return utc_now()
+
+
+def _text(value: Any, field: str, *, max_length: int, required: bool = True) -> str:
+    if value is None:
+        value = ""
+    if not isinstance(value, str):
+        raise ValidationError(f"{field} debe ser texto.")
+    value = value.strip()
+    if required and not value:
+        raise ValidationError(f"{field} es obligatorio.")
+    if len(value) > max_length:
+        raise ValidationError(f"{field} no puede exceder {max_length} caracteres.")
+    return value
+
+
+def _integer(
+    value: Any,
+    field: str,
+    *,
+    minimum: int = 0,
+    maximum: int | None = None,
+    required: bool = True,
+) -> int | None:
+    if value is None or value == "":
+        if required:
+            raise ValidationError(f"{field} es obligatorio.")
+        return None
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValidationError(f"{field} debe ser un número entero.")
+    if value < minimum:
+        raise ValidationError(f"{field} no puede ser menor que {minimum}.")
+    if maximum is not None and value > maximum:
+        raise ValidationError(f"{field} no puede ser mayor que {maximum}.")
+    return value
+
+
+def _date_filter(value: Any, field: str) -> str | None:
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str) or not DATE_RE.fullmatch(value):
+        raise ValidationError(f"{field} debe usar el formato AAAA-MM-DD.")
+    try:
+        date.fromisoformat(value)
+    except ValueError as exc:
+        raise ValidationError(f"{field} no es una fecha válida.") from exc
+    return value
+
+
+def _like_pattern(query: str) -> str:
+    escaped = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
+class POSService:
+    """A small service layer shared by the HTTP API and CLI."""
+
+    def __init__(self, database: Database, clock: Callable[[], str] | None = None):
+        self.db = database
+        self.clock = clock or _now
+
+    # ------------------------------------------------------------------ settings
+    def get_settings(self) -> dict[str, Any]:
+        with self.db.read() as conn:
+            rows = conn.execute("SELECT key, value FROM settings").fetchall()
+        raw = dict(DEFAULT_SETTINGS)
+        raw.update({row["key"]: row["value"] for row in rows})
+        return {
+            "store_name": raw["store_name"],
+            "store_address": raw["store_address"],
+            "store_phone": raw["store_phone"],
+            "store_tax_id": raw["store_tax_id"],
+            "receipt_footer": raw["receipt_footer"],
+            "currency_symbol": raw["currency_symbol"],
+            "low_stock_default": int(raw["low_stock_default"]),
+            "allow_negative_stock": raw["allow_negative_stock"] == "1",
+        }
+
+    def update_settings(self, data: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(data, dict):
+            raise ValidationError("La configuración debe ser un objeto.")
+        allowed = set(DEFAULT_SETTINGS) - {"low_stock_default", "allow_negative_stock"}
+        unknown = set(data) - allowed - {"low_stock_default", "allow_negative_stock"}
+        if unknown:
+            raise ValidationError("Hay ajustes desconocidos: " + ", ".join(sorted(unknown)))
+        limits = {
+            "store_name": 80,
+            "store_address": 180,
+            "store_phone": 40,
+            "store_tax_id": 30,
+            "receipt_footer": 180,
+            "currency_symbol": 4,
+        }
+        current = self.get_settings()
+        updates: dict[str, str] = {}
+        for key, max_length in limits.items():
+            if key in data:
+                required = key in {"store_name", "currency_symbol"}
+                updates[key] = _text(
+                    data[key], key, max_length=max_length, required=required
+                )
+        if "low_stock_default" in data:
+            low = _integer(data["low_stock_default"], "low_stock_default", maximum=10**7)
+            updates["low_stock_default"] = str(low)
+        if "allow_negative_stock" in data:
+            if not isinstance(data["allow_negative_stock"], bool):
+                raise ValidationError("allow_negative_stock debe ser verdadero o falso.")
+            updates["allow_negative_stock"] = "1" if data["allow_negative_stock"] else "0"
+        if updates:
+            with self.db.transaction() as conn:
+                for key, value in updates.items():
+                    conn.execute(
+                        "INSERT INTO settings(key, value) VALUES (?, ?) "
+                        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                        (key, value),
+                    )
+        return self.get_settings()
+
+    # ---------------------------------------------------------------- categories
+    def list_categories(self) -> list[dict[str, Any]]:
+        with self.db.read() as conn:
+            rows = conn.execute(
+                "SELECT c.id, c.name, COUNT(p.id) AS product_count "
+                "FROM categories c LEFT JOIN products p "
+                "ON p.category_id = c.id AND p.active = 1 "
+                "GROUP BY c.id ORDER BY c.name COLLATE NOCASE"
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def create_category(self, data: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(data, dict):
+            raise ValidationError("La categoría debe ser un objeto.")
+        name = _text(data.get("name"), "name", max_length=60)
+        try:
+            with self.db.transaction() as conn:
+                cursor = conn.execute("INSERT INTO categories(name) VALUES (?)", (name,))
+                category_id = cursor.lastrowid
+        except sqlite3.IntegrityError as exc:
+            raise ConflictError("Ya existe una categoría con ese nombre.") from exc
+        return {"id": category_id, "name": name, "product_count": 0}
+
+    # ------------------------------------------------------------------ products
+    @staticmethod
+    def _product_dict(row: sqlite3.Row) -> dict[str, Any]:
+        item = dict(row)
+        item["active"] = bool(item["active"])
+        item["low_stock"] = bool(item["active"] and item["stock"] <= item["min_stock"])
+        return item
+
+    @staticmethod
+    def _product_sql() -> str:
+        return (
+            "SELECT p.id, p.sku, p.name, p.category_id, c.name AS category_name, "
+            "p.price_cents, p.cost_cents, p.stock, p.min_stock, p.active, "
+            "p.created_at, p.updated_at "
+            "FROM products p LEFT JOIN categories c ON c.id = p.category_id "
+        )
+
+    def get_product(self, product_id: int) -> dict[str, Any]:
+        with self.db.read() as conn:
+            row = conn.execute(self._product_sql() + "WHERE p.id = ?", (product_id,)).fetchone()
+        if row is None:
+            raise NotFoundError("El producto no existe.")
+        return self._product_dict(row)
+
+    def _check_category(self, conn: sqlite3.Connection, category_id: Any) -> int | None:
+        if category_id in (None, ""):
+            return None
+        if isinstance(category_id, bool) or not isinstance(category_id, int):
+            raise ValidationError("category_id debe ser un entero o null.")
+        exists = conn.execute("SELECT 1 FROM categories WHERE id = ?", (category_id,)).fetchone()
+        if exists is None:
+            raise ValidationError("La categoría seleccionada no existe.")
+        return category_id
+
+    def list_products(
+        self,
+        *,
+        query: str = "",
+        category_id: int | None = None,
+        low_stock: bool = False,
+        include_inactive: bool = False,
+    ) -> list[dict[str, Any]]:
+        sql = self._product_sql() + "WHERE 1 = 1 "
+        params: list[Any] = []
+        query = (query or "").strip()
+        if query:
+            sql += "AND (p.name LIKE ? ESCAPE '\\' OR p.sku LIKE ? ESCAPE '\\') "
+            pattern = _like_pattern(query)
+            params.extend([pattern, pattern])
+        if category_id is not None:
+            sql += "AND p.category_id = ? "
+            params.append(category_id)
+        if not include_inactive:
+            sql += "AND p.active = 1 "
+        if low_stock:
+            sql += "AND p.active = 1 AND p.stock <= p.min_stock "
+        sql += (
+            "ORDER BY p.active DESC, "
+            "CASE WHEN p.stock <= p.min_stock THEN 0 ELSE 1 END, "
+            "p.name COLLATE NOCASE"
+        )
+        with self.db.read() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        return [self._product_dict(row) for row in rows]
+
+    def _product_values(self, data: dict[str, Any], *, creating: bool) -> dict[str, Any]:
+        if not isinstance(data, dict):
+            raise ValidationError("El producto debe ser un objeto.")
+        allowed = {
+            "sku",
+            "name",
+            "category_id",
+            "price_cents",
+            "cost_cents",
+            "stock",
+            "min_stock",
+            "active",
+        }
+        unknown = set(data) - allowed
+        if unknown:
+            raise ValidationError("Hay campos desconocidos: " + ", ".join(sorted(unknown)))
+        settings = self.get_settings()
+
+        def required_field(key: str) -> Any:
+            if key not in data:
+                raise ValidationError(f"Falta el campo {key}.")
+            return data[key]
+
+        values: dict[str, Any] = {}
+        if creating:
+            values["sku"] = _text(required_field("sku"), "sku", max_length=80)
+            values["name"] = _text(required_field("name"), "name", max_length=160)
+            values["price_cents"] = _integer(
+                required_field("price_cents"), "price_cents", maximum=10**13
+            )
+            values["cost_cents"] = _integer(
+                data.get("cost_cents", 0), "cost_cents", maximum=10**13
+            )
+            values["stock"] = _integer(data.get("stock", 0), "stock", maximum=10**9)
+            values["min_stock"] = _integer(
+                data.get("min_stock", settings["low_stock_default"]),
+                "min_stock",
+                maximum=10**9,
+            )
+            values["active"] = 1 if data.get("active", True) else 0
+            if not isinstance(data.get("active", True), (bool, int)):
+                raise ValidationError("active debe ser verdadero o falso.")
+        else:
+            for key in ("sku", "name"):
+                if key in data:
+                    values[key] = _text(
+                        data[key], key, max_length=80 if key == "sku" else 160
+                    )
+            if "price_cents" in data:
+                values["price_cents"] = _integer(
+                    data["price_cents"], "price_cents", maximum=10**13
+                )
+            if "cost_cents" in data:
+                values["cost_cents"] = _integer(
+                    data["cost_cents"], "cost_cents", maximum=10**13
+                )
+            if "min_stock" in data:
+                values["min_stock"] = _integer(
+                    data["min_stock"], "min_stock", maximum=10**9
+                )
+            if "active" in data:
+                if not isinstance(data["active"], (bool, int)):
+                    raise ValidationError("active debe ser verdadero o falso.")
+                values["active"] = 1 if data["active"] else 0
+        if "category_id" in data:
+            values["category_id"] = data["category_id"]
+        return values
+
+    def create_product(self, data: dict[str, Any]) -> dict[str, Any]:
+        values = self._product_values(data, creating=True)
+        now = self.clock()
+        try:
+            with self.db.transaction() as conn:
+                values["category_id"] = self._check_category(conn, values.get("category_id"))
+                cursor = conn.execute(
+                    "INSERT INTO products(sku, name, category_id, price_cents, cost_cents, "
+                    "stock, min_stock, active, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        values["sku"],
+                        values["name"],
+                        values.get("category_id"),
+                        values["price_cents"],
+                        values["cost_cents"],
+                        values["stock"],
+                        values["min_stock"],
+                        values["active"],
+                        now,
+                        now,
+                    ),
+                )
+                product_id = cursor.lastrowid
+                if values["stock"] != 0:
+                    conn.execute(
+                        "INSERT INTO inventory_movements(product_id, delta, reason, "
+                        "reference_type, reference_id, note, created_at) "
+                        "VALUES (?, ?, 'initial', 'manual', NULL, ?, ?)",
+                        (product_id, values["stock"], "Existencia inicial", now),
+                    )
+        except sqlite3.IntegrityError as exc:
+            raise ConflictError("Ya existe un producto con ese código/SKU.") from exc
+        return self.get_product(int(product_id))
+
+    def update_product(self, product_id: int, data: dict[str, Any]) -> dict[str, Any]:
+        if isinstance(data, dict) and "stock" in data:
+            raise ValidationError(
+                "La existencia no se edita aquí; usa un ajuste de inventario."
+            )
+        values = self._product_values(data, creating=False)
+        if not values:
+            return self.get_product(product_id)
+        try:
+            with self.db.transaction() as conn:
+                existing = conn.execute(
+                    "SELECT id, category_id FROM products WHERE id = ?", (product_id,)
+                ).fetchone()
+                if existing is None:
+                    raise NotFoundError("El producto no existe.")
+                if "category_id" in values:
+                    values["category_id"] = self._check_category(
+                        conn, values.get("category_id")
+                    )
+                values["updated_at"] = self.clock()
+                assignments = ", ".join(f"{column} = ?" for column in values)
+                params = [*values.values(), product_id]
+                conn.execute(f"UPDATE products SET {assignments} WHERE id = ?", params)
+        except sqlite3.IntegrityError as exc:
+            raise ConflictError("Ya existe un producto con ese código/SKU.") from exc
+        return self.get_product(product_id)
+
+    def adjust_stock(self, product_id: int, data: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(data, dict):
+            raise ValidationError("El ajuste debe ser un objeto.")
+        has_target = "target_stock" in data
+        has_delta = "delta" in data
+        if has_target and has_delta:
+            raise ValidationError("Envía target_stock o delta, no ambos.")
+        if not has_target and not has_delta:
+            raise ValidationError("Indica la nueva existencia en target_stock.")
+        target_stock: int | None = None
+        delta: int | None = None
+        if has_target:
+            target_stock = _integer(data.get("target_stock"), "target_stock", maximum=10**9)
+        else:
+            delta = _integer(data.get("delta"), "delta", minimum=-10**9, maximum=10**9)
+            assert delta is not None
+            if delta == 0:
+                raise ValidationError("El ajuste debe ser distinto de cero.")
+        reason = data.get("reason")
+        if reason not in MANUAL_STOCK_REASONS:
+            raise ValidationError(
+                "La razón debe ser restock, adjustment, loss, return u other."
+            )
+        note = _text(data.get("note", ""), "note", max_length=240, required=False)
+        now = self.clock()
+        with self.db.transaction() as conn:
+            product = conn.execute(
+                "SELECT id, stock, active FROM products WHERE id = ?", (product_id,)
+            ).fetchone()
+            if product is None:
+                raise NotFoundError("El producto no existe.")
+            if target_stock is not None:
+                # Compute the delta inside the write transaction so a stale browser tab
+                # cannot turn an absolute count into the wrong final balance.
+                delta = target_stock - product["stock"]
+                if delta == 0:
+                    raise ValidationError("La existencia ya coincide con la cantidad indicada.")
+            assert delta is not None
+            new_stock = product["stock"] + delta
+            # The negative-stock setting is only for sales; manual counts stay non-negative.
+            if new_stock < 0:
+                raise InsufficientStockError(
+                    "El ajuste dejaría la existencia en negativo.",
+                    details={"available": product["stock"], "requested_delta": delta},
+                )
+            conn.execute(
+                "UPDATE products SET stock = ?, updated_at = ? WHERE id = ?",
+                (new_stock, now, product_id),
+            )
+            conn.execute(
+                "INSERT INTO inventory_movements(product_id, delta, reason, "
+                "reference_type, reference_id, note, created_at) "
+                "VALUES (?, ?, ?, 'manual', NULL, ?, ?)",
+                (product_id, delta, reason, note, now),
+            )
+        return self.get_product(product_id)
+
+    # --------------------------------------------------------------------- sales
+    def _validate_sale_items(self, raw_items: Any) -> list[tuple[int, int]]:
+        if not isinstance(raw_items, list) or not raw_items:
+            raise ValidationError("Agrega al menos un producto al cobro.")
+        if len(raw_items) > 200:
+            raise ValidationError("Una venta no puede tener más de 200 líneas.")
+        quantities: dict[int, int] = {}
+        for index, item in enumerate(raw_items, start=1):
+            if not isinstance(item, dict):
+                raise ValidationError(f"La línea {index} no es válida.")
+            product_id = item.get("product_id")
+            if isinstance(product_id, bool) or not isinstance(product_id, int):
+                raise ValidationError(f"La línea {index} tiene un producto inválido.")
+            quantity = _integer(
+                item.get("quantity"), f"cantidad de la línea {index}", maximum=100_000
+            )
+            if quantity < 1:
+                raise ValidationError(f"La cantidad de la línea {index} debe ser al menos 1.")
+            quantities[product_id] = quantities.get(product_id, 0) + quantity
+            if quantities[product_id] > 100_000:
+                raise ValidationError("La cantidad total de un producto es demasiado grande.")
+        return list(quantities.items())
+
+    def create_sale(self, data: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(data, dict):
+            raise ValidationError("La venta debe ser un objeto.")
+        items = self._validate_sale_items(data.get("items"))
+        payment = data.get("payment_method")
+        if payment not in PAYMENT_METHODS:
+            raise ValidationError("El método de pago debe ser cash, card o transfer.")
+        discount = _integer(data.get("discount_cents", 0), "discount_cents", maximum=10**13)
+        settings = self.get_settings()
+        now = self.clock()
+        product_ids = [product_id for product_id, _ in items]
+        placeholders = ",".join("?" for _ in product_ids)
+        with self.db.transaction() as conn:
+            rows = conn.execute(
+                f"SELECT id, sku, name, price_cents, cost_cents, stock, active "
+                f"FROM products WHERE id IN ({placeholders})",
+                product_ids,
+            ).fetchall()
+            products = {row["id"]: row for row in rows}
+            missing = [pid for pid in product_ids if pid not in products]
+            if missing:
+                raise NotFoundError(
+                    "Uno o más productos ya no existen.",
+                    details={"product_ids": missing},
+                    code="product_not_found",
+                )
+            inactive = [pid for pid in product_ids if not products[pid]["active"]]
+            if inactive:
+                raise ConflictError(
+                    "Uno o más productos están archivados.",
+                    details={"product_ids": inactive},
+                    code="product_inactive",
+                )
+            short: list[dict[str, Any]] = []
+            if not settings["allow_negative_stock"]:
+                for product_id, quantity in items:
+                    product = products[product_id]
+                    if product["stock"] < quantity:
+                        short.append(
+                            {
+                                "product_id": product_id,
+                                "sku": product["sku"],
+                                "name": product["name"],
+                                "available": product["stock"],
+                                "requested": quantity,
+                            }
+                        )
+            if short:
+                names = ", ".join(item["name"] for item in short[:3])
+                raise InsufficientStockError(
+                    f"Existencia insuficiente para: {names}.",
+                    details={"items": short},
+                )
+            lines: list[dict[str, Any]] = []
+            for product_id, quantity in items:
+                product = products[product_id]
+                line_total = product["price_cents"] * quantity
+                lines.append(
+                    {
+                        "product_id": product_id,
+                        "sku": product["sku"],
+                        "name": product["name"],
+                        "unit_price_cents": product["price_cents"],
+                        "unit_cost_cents": product["cost_cents"],
+                        "quantity": quantity,
+                        "line_total_cents": line_total,
+                    }
+                )
+            subtotal = sum(line["line_total_cents"] for line in lines)
+            if discount > subtotal:
+                raise ValidationError(
+                    "El descuento no puede ser mayor que el subtotal.",
+                    details={"subtotal_cents": subtotal, "discount_cents": discount},
+                )
+            total = subtotal - discount
+            if payment == "cash":
+                paid = _integer(data.get("paid_cents"), "paid_cents", maximum=10**13)
+                if paid < total:
+                    raise InsufficientPaymentError(
+                        "El efectivo recibido no cubre el total.",
+                        details={"total_cents": total, "paid_cents": paid},
+                    )
+                change = paid - total
+            else:
+                paid = total
+                change = 0
+            next_id = conn.execute(
+                "SELECT COALESCE(MAX(id), 0) + 1 FROM sales"
+            ).fetchone()[0]
+            folio = f"V-{next_id:06d}"
+            conn.execute(
+                "INSERT INTO sales(id, folio, created_at, subtotal_cents, discount_cents, "
+                "total_cents, paid_cents, change_cents, payment_method, status) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'completed')",
+                (
+                    next_id,
+                    folio,
+                    now,
+                    subtotal,
+                    discount,
+                    total,
+                    paid,
+                    change,
+                    payment,
+                ),
+            )
+            for line in lines:
+                conn.execute(
+                    "INSERT INTO sale_items(sale_id, product_id, sku, name, unit_price_cents, "
+                    "unit_cost_cents, quantity, line_total_cents) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        next_id,
+                        line["product_id"],
+                        line["sku"],
+                        line["name"],
+                        line["unit_price_cents"],
+                        line["unit_cost_cents"],
+                        line["quantity"],
+                        line["line_total_cents"],
+                    ),
+                )
+                conn.execute(
+                    "UPDATE products SET stock = stock - ?, updated_at = ? WHERE id = ?",
+                    (line["quantity"], now, line["product_id"]),
+                )
+                conn.execute(
+                    "INSERT INTO inventory_movements(product_id, delta, reason, "
+                    "reference_type, reference_id, note, created_at) "
+                    "VALUES (?, ?, 'sale', 'sale', ?, ?, ?)",
+                    (
+                        line["product_id"],
+                        -line["quantity"],
+                        next_id,
+                        f"Venta {folio}",
+                        now,
+                    ),
+                )
+        return self.get_sale(next_id)
+
+    def _sale_base_query(self) -> str:
+        return (
+            "SELECT s.*, COALESCE((SELECT SUM(si.quantity) FROM sale_items si "
+            "WHERE si.sale_id = s.id), 0) AS units_count, "
+            "COALESCE((SELECT COUNT(*) FROM sale_items si WHERE si.sale_id = s.id), 0) "
+            "AS line_count FROM sales s "
+        )
+
+    def list_sales(
+        self,
+        *,
+        from_date: str | None = None,
+        to_date: str | None = None,
+        status: str | None = None,
+    ) -> list[dict[str, Any]]:
+        from_date = _date_filter(from_date, "from")
+        to_date = _date_filter(to_date, "to")
+        if from_date and to_date and from_date > to_date:
+            raise ValidationError("La fecha inicial no puede ser posterior a la final.")
+        sql = self._sale_base_query() + "WHERE 1 = 1 "
+        params: list[Any] = []
+        if from_date:
+            sql += "AND date(s.created_at, 'localtime') >= ? "
+            params.append(from_date)
+        if to_date:
+            sql += "AND date(s.created_at, 'localtime') <= ? "
+            params.append(to_date)
+        if status:
+            if status not in ("completed", "voided"):
+                raise ValidationError("status debe ser completed o voided.")
+            sql += "AND s.status = ? "
+            params.append(status)
+        sql += "ORDER BY s.created_at DESC, s.id DESC LIMIT 500"
+        with self.db.read() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        return [dict(row) for row in rows]
+
+    def get_sale(self, sale_id: int) -> dict[str, Any]:
+        with self.db.read() as conn:
+            row = conn.execute(
+                self._sale_base_query() + "WHERE s.id = ?", (sale_id,)
+            ).fetchone()
+            if row is None:
+                raise NotFoundError("La venta no existe.")
+            items = conn.execute(
+                "SELECT si.*, p.active AS product_active FROM sale_items si "
+                "LEFT JOIN products p ON p.id = si.product_id "
+                "WHERE si.sale_id = ? ORDER BY si.id",
+                (sale_id,),
+            ).fetchall()
+        sale = dict(row)
+        sale["items"] = [dict(item) for item in items]
+        sale["profit_cents"] = (
+            sum(
+                (item["unit_price_cents"] - item["unit_cost_cents"]) * item["quantity"]
+                for item in sale["items"]
+            )
+            - sale["discount_cents"]
+        )
+        return sale
+
+    def void_sale(self, sale_id: int, data: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(data, dict):
+            raise ValidationError("La cancelación debe ser un objeto.")
+        reason = _text(data.get("reason"), "reason", max_length=240)
+        if len(reason) < 3:
+            raise ValidationError("Explica el motivo de cancelación (mínimo 3 caracteres).")
+        now = self.clock()
+        with self.db.transaction() as conn:
+            sale = conn.execute(
+                "SELECT id, folio, status FROM sales WHERE id = ?", (sale_id,)
+            ).fetchone()
+            if sale is None:
+                raise NotFoundError("La venta no existe.")
+            if sale["status"] == "voided":
+                raise ConflictError("La venta ya está cancelada.", code="sale_already_voided")
+            items = conn.execute(
+                "SELECT product_id, quantity FROM sale_items WHERE sale_id = ?", (sale_id,)
+            ).fetchall()
+            for item in items:
+                conn.execute(
+                    "UPDATE products SET stock = stock + ?, updated_at = ? WHERE id = ?",
+                    (item["quantity"], now, item["product_id"]),
+                )
+                conn.execute(
+                    "INSERT INTO inventory_movements(product_id, delta, reason, "
+                    "reference_type, reference_id, note, created_at) "
+                    "VALUES (?, ?, 'sale_void', 'sale', ?, ?, ?)",
+                    (
+                        item["product_id"],
+                        item["quantity"],
+                        sale_id,
+                        f"Cancelación {sale['folio']}: {reason}",
+                        now,
+                    ),
+                )
+            conn.execute(
+                "UPDATE sales SET status = 'voided', voided_at = ?, void_reason = ? "
+                "WHERE id = ?",
+                (now, reason, sale_id),
+            )
+        return self.get_sale(sale_id)
+
+    # ------------------------------------------------------------------- reports
+    def summary(
+        self, from_date: str | None = None, to_date: str | None = None
+    ) -> dict[str, Any]:
+        from_date = _date_filter(from_date, "from")
+        to_date = _date_filter(to_date, "to")
+        local_today = datetime.now().astimezone().date().isoformat()
+        if not from_date and not to_date:
+            from_date = to_date = local_today
+        elif from_date and not to_date:
+            to_date = from_date
+        elif to_date and not from_date:
+            from_date = to_date
+        assert from_date and to_date
+        if from_date > to_date:
+            raise ValidationError("La fecha inicial no puede ser posterior a la final.")
+        where = (
+            "WHERE s.status = 'completed' "
+            "AND date(s.created_at, 'localtime') >= ? "
+            "AND date(s.created_at, 'localtime') <= ?"
+        )
+        with self.db.read() as conn:
+            totals = conn.execute(
+                "SELECT COUNT(*) AS tickets, COALESCE(SUM(s.total_cents), 0) AS revenue_cents, "
+                "COALESCE(SUM(s.subtotal_cents), 0) AS subtotal_cents, "
+                "COALESCE(SUM(s.discount_cents), 0) AS discounts_cents, "
+                "COALESCE(SUM((SELECT COALESCE(SUM("
+                "si.line_total_cents - si.unit_cost_cents * si.quantity), 0) "
+                "FROM sale_items si WHERE si.sale_id = s.id) - s.discount_cents), 0) "
+                "AS profit_cents FROM sales s " + where,
+                (from_date, to_date),
+            ).fetchone()
+            by_payment = conn.execute(
+                "SELECT s.payment_method, COUNT(*) AS tickets, "
+                "COALESCE(SUM(s.total_cents), 0) AS total_cents "
+                "FROM sales s " + where + " GROUP BY s.payment_method",
+                (from_date, to_date),
+            ).fetchall()
+            top_rows = conn.execute(
+                "SELECT si.sale_id, si.product_id, COALESCE(p.sku, si.sku) AS sku, "
+                "COALESCE(p.name, si.name) AS name, si.quantity, si.line_total_cents, "
+                "s.subtotal_cents, s.discount_cents "
+                "FROM sale_items si JOIN sales s ON s.id = si.sale_id "
+                "LEFT JOIN products p ON p.id = si.product_id " + where + " "
+                "ORDER BY si.sale_id, si.id",
+                (from_date, to_date),
+            ).fetchall()
+            voided = conn.execute(
+                "SELECT COUNT(*) AS count FROM sales s WHERE s.status = 'voided' "
+                "AND date(s.created_at, 'localtime') >= ? "
+                "AND date(s.created_at, 'localtime') <= ?",
+                (from_date, to_date),
+            ).fetchone()["count"]
+            low = conn.execute(
+                "SELECT COUNT(*) AS count FROM products "
+                "WHERE active = 1 AND stock <= min_stock"
+            ).fetchone()["count"]
+        tickets = totals["tickets"]
+        # Allocate each ticket's discount across its lines by largest remainder.
+        # Top-product revenue then adds up exactly to net sales revenue.
+        by_sale: dict[int, list[sqlite3.Row]] = {}
+        for row in top_rows:
+            by_sale.setdefault(row["sale_id"], []).append(row)
+        top_stats: dict[int, dict[str, Any]] = {}
+        for lines in by_sale.values():
+            subtotal = lines[0]["subtotal_cents"]
+            discount = lines[0]["discount_cents"]
+            if discount and subtotal:
+                allocations = [discount * line["line_total_cents"] // subtotal for line in lines]
+                remainder = discount - sum(allocations)
+                order = sorted(
+                    range(len(lines)),
+                    key=lambda index: discount * lines[index]["line_total_cents"] % subtotal,
+                    reverse=True,
+                )
+                for index in order[:remainder]:
+                    allocations[index] += 1
+            else:
+                allocations = [0] * len(lines)
+            for line, allocated_discount in zip(lines, allocations):
+                entry = top_stats.setdefault(
+                    line["product_id"],
+                    {
+                        "product_id": line["product_id"],
+                        "sku": line["sku"],
+                        "name": line["name"],
+                        "units": 0,
+                        "revenue_cents": 0,
+                    },
+                )
+                entry["units"] += line["quantity"]
+                entry["revenue_cents"] += line["line_total_cents"] - allocated_discount
+        top = sorted(
+            top_stats.values(),
+            key=lambda item: (-item["units"], -item["revenue_cents"], item["name"].casefold()),
+        )[:10]
+        return {
+            "from": from_date,
+            "to": to_date,
+            "tickets": tickets,
+            "average_ticket_cents": (
+                (2 * totals["revenue_cents"] + tickets) // (2 * tickets) if tickets else 0
+            ),
+            "revenue_cents": totals["revenue_cents"],
+            "subtotal_cents": totals["subtotal_cents"],
+            "discounts_cents": totals["discounts_cents"],
+            "profit_cents": totals["profit_cents"],
+            "voided_count": voided,
+            "low_stock_count": low,
+            "by_payment": [
+                {
+                    "method": row["payment_method"],
+                    "tickets": row["tickets"],
+                    "total_cents": row["total_cents"],
+                }
+                for row in by_payment
+            ],
+            "top_products": top,
+        }
+
+    # ------------------------------------------------------------- CSV importing
+    def import_products_csv(self, text: str) -> dict[str, Any]:
+        settings = self.get_settings()
+        rows = parse_products_csv(text, default_min_stock=settings["low_stock_default"])
+        now = self.clock()
+        inserted = updated = unchanged = 0
+        with self.db.transaction() as conn:
+            existing = conn.execute(
+                "SELECT id, sku, name, category_id, price_cents, cost_cents, stock, "
+                "min_stock, active FROM products"
+            ).fetchall()
+            by_sku = {row["sku"].casefold(): dict(row) for row in existing}
+            categories = {
+                row["name"].casefold(): row["id"]
+                for row in conn.execute("SELECT id, name FROM categories").fetchall()
+            }
+            for row in rows:
+                category_id = None
+                if row.category:
+                    key = row.category.casefold()
+                    if key not in categories:
+                        cursor = conn.execute(
+                            "INSERT INTO categories(name) VALUES (?)", (row.category,)
+                        )
+                        categories[key] = cursor.lastrowid
+                    category_id = categories[key]
+                current = by_sku.get(row.sku.casefold())
+                if current is None:
+                    minimum = (
+                        row.min_stock
+                        if row.min_stock is not None
+                        else settings["low_stock_default"]
+                    )
+                    stock = row.stock or 0
+                    cursor = conn.execute(
+                        "INSERT INTO products(sku, name, category_id, price_cents, "
+                        "cost_cents, stock, min_stock, active, created_at, updated_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
+                        (
+                            row.sku,
+                            row.name,
+                            category_id,
+                            row.price_cents,
+                            row.cost_cents,
+                            stock,
+                            minimum,
+                            now,
+                            now,
+                        ),
+                    )
+                    if stock:
+                        conn.execute(
+                            "INSERT INTO inventory_movements(product_id, delta, reason, "
+                            "reference_type, reference_id, note, created_at) "
+                            "VALUES (?, ?, 'import', 'import', NULL, ?, ?)",
+                            (cursor.lastrowid, stock, "Importación CSV", now),
+                        )
+                    by_sku[row.sku.casefold()] = {
+                        "id": cursor.lastrowid,
+                        "sku": row.sku,
+                        "name": row.name,
+                        "category_id": category_id,
+                        "price_cents": row.price_cents,
+                        "cost_cents": row.cost_cents,
+                        "stock": stock,
+                        "min_stock": minimum,
+                        "active": 1,
+                    }
+                    inserted += 1
+                else:
+                    new_values = {
+                        "name": row.name,
+                        "category_id": category_id
+                        if row.category is not None
+                        else current["category_id"],
+                        "price_cents": row.price_cents,
+                        "cost_cents": row.cost_cents,
+                    }
+                    changed = any(current[key] != value for key, value in new_values.items())
+                    if row.min_stock is not None and current["min_stock"] != row.min_stock:
+                        new_values["min_stock"] = row.min_stock
+                        changed = True
+                    stock_delta = 0
+                    if row.stock is not None and current["stock"] != row.stock:
+                        new_values["stock"] = row.stock
+                        stock_delta = row.stock - current["stock"]
+                        changed = True
+                    if changed:
+                        new_values["updated_at"] = now
+                        assignments = ", ".join(f"{key} = ?" for key in new_values)
+                        conn.execute(
+                            f"UPDATE products SET {assignments} WHERE id = ?",
+                            [*new_values.values(), current["id"]],
+                        )
+                        if stock_delta:
+                            conn.execute(
+                                "INSERT INTO inventory_movements(product_id, delta, reason, "
+                                "reference_type, reference_id, note, created_at) "
+                                "VALUES (?, ?, 'import', 'import', NULL, ?, ?)",
+                                (
+                                    current["id"],
+                                    stock_delta,
+                                    "Importación CSV",
+                                    now,
+                                ),
+                            )
+                        for key, value in new_values.items():
+                            if key != "updated_at":
+                                current[key] = value
+                        updated += 1
+                    else:
+                        unchanged += 1
+        return {
+            "inserted": inserted,
+            "updated": updated,
+            "unchanged": unchanged,
+            "total": len(rows),
+        }
+
+    def export_products_csv(self) -> str:
+        rows = self.list_products(include_inactive=True)
+        return products_to_csv(rows)
+
+    # ----------------------------------------------------------------------- misc
+    def backup(self, output: str | Path | None = None) -> Path:
+        return self.db.backup(output)
+
+    def seed_demo(self) -> dict[str, Any]:
+        with self.db.read() as conn:
+            count = conn.execute("SELECT COUNT(*) FROM products").fetchone()[0]
+        if count:
+            return {"created": 0, "message": "La base ya contiene productos."}
+        categories: dict[str, int] = {}
+        for name in ("Abarrotes", "Bebidas", "Lácteos", "Limpieza", "Botanas"):
+            categories[name] = self.create_category({"name": name})["id"]
+        demo = [
+            ("7500000000011", "Arroz súper 1 kg", "Abarrotes", 2850, 2200, 24, 6),
+            ("7500000000028", "Frijol negro 1 kg", "Abarrotes", 3200, 2450, 18, 5),
+            ("7500000000035", "Aceite vegetal 900 ml", "Abarrotes", 4150, 3420, 12, 4),
+            ("7500000000042", "Azúcar estándar 1 kg", "Abarrotes", 2790, 2250, 20, 6),
+            ("7500000000059", "Agua natural 1.5 L", "Bebidas", 1800, 1250, 36, 12),
+            ("7500000000066", "Refresco de cola 600 ml", "Bebidas", 2200, 1680, 24, 8),
+            ("7500000000073", "Jugo de naranja 1 L", "Bebidas", 3850, 3050, 9, 4),
+            ("7500000000080", "Leche entera 1 L", "Lácteos", 2750, 2310, 16, 6),
+            ("7500000000097", "Yogur natural 900 g", "Lácteos", 3650, 2920, 8, 4),
+            ("7500000000103", "Detergente en polvo 1 kg", "Limpieza", 5690, 4620, 10, 3),
+            ("7500000000110", "Jabón de barras 250 g", "Limpieza", 2150, 1590, 15, 5),
+            ("7500000000127", "Papas fritas 45 g", "Botanas", 1900, 1320, 28, 10),
+        ]
+        for sku, name, category, price, cost, stock, minimum in demo:
+            self.create_product(
+                {
+                    "sku": sku,
+                    "name": name,
+                    "category_id": categories[category],
+                    "price_cents": price,
+                    "cost_cents": cost,
+                    "stock": stock,
+                    "min_stock": minimum,
+                }
+            )
+        return {"created": len(demo), "message": "Productos de demostración agregados."}

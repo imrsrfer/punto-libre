@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+*.db
+*.db-shm
+*.db-wal
+data/
+backups/
+.runtime/
+.test-work/
+.test-tmp/
+.venv/
+venv/
+.idea/
+.vscode/
+Thumbs.db
+.DS_Store

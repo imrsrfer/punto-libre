@@ -1,0 +1,181 @@
+"""SQLite storage, schema, transactions, and online backups."""
+
+from __future__ import annotations
+
+import sqlite3
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Iterator
+
+SCHEMA_VERSION = 1
+
+DEFAULT_SETTINGS: dict[str, str] = {
+    "store_name": "Mi tienda",
+    "store_address": "",
+    "store_phone": "",
+    "store_tax_id": "",
+    "receipt_footer": "¡Gracias por su compra!",
+    "currency_symbol": "$",
+    "low_stock_default": "5",
+    "allow_negative_stock": "0",
+}
+
+SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS categories (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL COLLATE NOCASE UNIQUE
+);
+
+CREATE TABLE IF NOT EXISTS products (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    sku TEXT NOT NULL COLLATE NOCASE UNIQUE,
+    name TEXT NOT NULL,
+    category_id INTEGER REFERENCES categories(id) ON DELETE SET NULL,
+    price_cents INTEGER NOT NULL CHECK (price_cents >= 0),
+    cost_cents INTEGER NOT NULL DEFAULT 0 CHECK (cost_cents >= 0),
+    stock INTEGER NOT NULL DEFAULT 0,
+    min_stock INTEGER NOT NULL DEFAULT 0 CHECK (min_stock >= 0),
+    active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sales (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    folio TEXT NOT NULL UNIQUE,
+    created_at TEXT NOT NULL,
+    subtotal_cents INTEGER NOT NULL CHECK (subtotal_cents >= 0),
+    discount_cents INTEGER NOT NULL DEFAULT 0 CHECK (discount_cents >= 0),
+    total_cents INTEGER NOT NULL CHECK (total_cents >= 0),
+    paid_cents INTEGER NOT NULL CHECK (paid_cents >= 0),
+    change_cents INTEGER NOT NULL DEFAULT 0 CHECK (change_cents >= 0),
+    payment_method TEXT NOT NULL CHECK (payment_method IN ('cash', 'card', 'transfer')),
+    status TEXT NOT NULL DEFAULT 'completed' CHECK (status IN ('completed', 'voided')),
+    voided_at TEXT,
+    void_reason TEXT
+);
+
+CREATE TABLE IF NOT EXISTS sale_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    sale_id INTEGER NOT NULL REFERENCES sales(id) ON DELETE RESTRICT,
+    product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE RESTRICT,
+    sku TEXT NOT NULL,
+    name TEXT NOT NULL,
+    unit_price_cents INTEGER NOT NULL CHECK (unit_price_cents >= 0),
+    unit_cost_cents INTEGER NOT NULL CHECK (unit_cost_cents >= 0),
+    quantity INTEGER NOT NULL CHECK (quantity > 0),
+    line_total_cents INTEGER NOT NULL CHECK (line_total_cents >= 0)
+);
+
+CREATE TABLE IF NOT EXISTS inventory_movements (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE RESTRICT,
+    delta INTEGER NOT NULL,
+    reason TEXT NOT NULL,
+    reference_type TEXT,
+    reference_id INTEGER,
+    note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_products_category ON products(category_id);
+CREATE INDEX IF NOT EXISTS idx_products_active ON products(active);
+CREATE INDEX IF NOT EXISTS idx_sales_created_at ON sales(created_at);
+CREATE INDEX IF NOT EXISTS idx_sales_status ON sales(status);
+CREATE INDEX IF NOT EXISTS idx_sale_items_sale ON sale_items(sale_id);
+CREATE INDEX IF NOT EXISTS idx_sale_items_product ON sale_items(product_id);
+CREATE INDEX IF NOT EXISTS idx_movements_product ON inventory_movements(product_id, created_at);
+"""
+
+
+def utc_now() -> str:
+    """Return a sortable UTC timestamp with an explicit timezone."""
+
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class Database:
+    """Owns the SQLite file and gives each operation its own connection."""
+
+    def __init__(self, path: str | Path):
+        self.path = Path(path).expanduser().resolve()
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.initialize()
+
+    def connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(str(self.path), timeout=10, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("PRAGMA busy_timeout = 5000")
+        return conn
+
+    def initialize(self) -> None:
+        conn = self.connect()
+        try:
+            conn.execute("PRAGMA journal_mode = WAL")
+            conn.executescript(SCHEMA_SQL)
+            version = conn.execute("PRAGMA user_version").fetchone()[0]
+            if version > SCHEMA_VERSION:
+                raise RuntimeError(
+                    f"La base usa la versión {version}, más nueva que la soportada ({SCHEMA_VERSION})."
+                )
+            conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            for key, value in DEFAULT_SETTINGS.items():
+                conn.execute(
+                    "INSERT OR IGNORE INTO settings(key, value) VALUES (?, ?)", (key, value)
+                )
+        finally:
+            conn.close()
+
+    @contextmanager
+    def read(self) -> Iterator[sqlite3.Connection]:
+        conn = self.connect()
+        try:
+            yield conn
+        finally:
+            conn.close()
+
+    @contextmanager
+    def transaction(self) -> Iterator[sqlite3.Connection]:
+        conn = self.connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            yield conn
+            conn.execute("COMMIT")
+        except BaseException:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
+        finally:
+            conn.close()
+
+    def backup(self, output: str | Path | None = None) -> Path:
+        """Make a consistent copy with SQLite's online backup API."""
+
+        backups_dir = self.path.parent / "backups"
+        backups_dir.mkdir(parents=True, exist_ok=True)
+        if output is None:
+            stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+            destination = backups_dir / f"puntolibre-{stamp}.db"
+            counter = 2
+            while destination.exists():
+                destination = backups_dir / f"puntolibre-{stamp}-{counter}.db"
+                counter += 1
+        else:
+            destination = Path(output).expanduser().resolve()
+            destination.parent.mkdir(parents=True, exist_ok=True)
+        source = self.connect()
+        target = sqlite3.connect(str(destination))
+        try:
+            source.backup(target)
+            target.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        finally:
+            target.close()
+            source.close()
+        return destination

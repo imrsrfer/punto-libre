@@ -1,0 +1,564 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#123f36">
+    <title>Punto Libre · Punto de venta</title>
+    <link rel="stylesheet" href="/styles.css">
+  </head>
+  <body>
+    <div class="app-shell">
+      <aside class="sidebar">
+        <a class="brand" href="#pos" data-view-link="pos" aria-label="Punto Libre, ir a caja">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 48 48" role="img">
+              <path d="M7 20 13 9h22l6 11v19H7V20Z" fill="none" stroke="currentColor" stroke-width="3" stroke-linejoin="round"/>
+              <path d="M7 20h34M17 20c0 4 3 7 7 7s7-3 7-7M19 39V29h10v10" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+              <circle cx="34" cy="10" r="4" fill="#f6b54a"/>
+            </svg>
+          </span>
+          <span>
+            <strong>Punto Libre</strong>
+            <small>Tu caja, tus datos</small>
+          </span>
+        </a>
+
+        <nav class="main-nav" aria-label="Secciones principales">
+          <button class="nav-item is-active" type="button" data-view="pos" aria-current="page">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h3l2 11h9l2-7H8M10 20h.01M17 20h.01"/></svg>
+            <span>Caja</span>
+          </button>
+          <button class="nav-item" type="button" data-view="inventory">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 8 8-4 8 4-8 4-8-4Zm0 0v8l8 4 8-4V8M12 12v8"/></svg>
+            <span>Inventario</span>
+            <span class="nav-count" id="nav-low-count" hidden></span>
+          </button>
+          <button class="nav-item" type="button" data-view="history">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.3-5.7L4 8.5M4 4v4.5h4.5M12 8v4l3 2"/></svg>
+            <span>Historial</span>
+          </button>
+          <button class="nav-item" type="button" data-view="reports">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20V10M12 20V4M19 20v-7M3 20h18"/></svg>
+            <span>Reportes</span>
+          </button>
+          <button class="nav-item" type="button" data-view="settings">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm7.4-3a7.4 7.4 0 0 0-.1-1.2l2-1.6-2-3.4-2.4 1a7.7 7.7 0 0 0-2-1.2L14.5 3h-4l-.4 2.6a7.7 7.7 0 0 0-2 1.2l-2.4-1-2 3.4 2 1.6a7.4 7.4 0 0 0 0 2.4l-2 1.6 2 3.4 2.4-1a7.7 7.7 0 0 0 2 1.2l.4 2.6h4l.4-2.6a7.7 7.7 0 0 0 2-1.2l2.4 1 2-3.4-2-1.6c.1-.4.1-.8.1-1.2Z"/></svg>
+            <span>Ajustes</span>
+          </button>
+        </nav>
+
+        <div class="sidebar-note">
+          <span class="local-dot" aria-hidden="true"></span>
+          <div>
+            <strong>100% local</strong>
+            <p>Tus ventas viven en esta computadora. Sin nube, sin cuotas.</p>
+          </div>
+        </div>
+        <footer class="sidebar-footer">
+          <span>Software libre</span>
+          <span>v0.1.0</span>
+        </footer>
+      </aside>
+
+      <main class="main-content">
+        <header class="topbar">
+          <div>
+            <p class="eyebrow" id="page-eyebrow">Punto de venta</p>
+            <h1 id="page-title">Caja</h1>
+          </div>
+          <div class="topbar-meta">
+            <span class="business-pill">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10 6 5h12l2 5M4 10v10h16V10M4 10h16M9 20v-5h6v5"/></svg>
+              <span id="store-name-top">Mi tienda</span>
+            </span>
+            <span class="date-pill" id="current-date"></span>
+          </div>
+        </header>
+
+        <div id="global-alert" class="global-alert" role="alert" hidden></div>
+        <div id="app-loading" class="loading-state">
+          <span class="spinner" aria-hidden="true"></span>
+          <p>Abriendo tu caja…</p>
+        </div>
+
+        <div id="app-content" hidden>
+          <!-- CAJA -->
+          <section class="view" id="view-pos">
+            <div class="pos-layout">
+              <div class="catalog-panel">
+                <div class="search-card">
+                  <label for="product-search" class="sr-only">Buscar o escanear producto</label>
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m21 21-4.3-4.3M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0Z"/></svg>
+                  <input id="product-search" type="search" autocomplete="off" placeholder="Escanea un código o busca por nombre…">
+                  <kbd>Enter</kbd>
+                </div>
+                <div class="catalog-heading">
+                  <div>
+                    <h2>Productos</h2>
+                    <p id="product-count-label" class="muted">—</p>
+                  </div>
+                  <div class="category-chips" id="category-chips" aria-label="Filtrar por categoría"></div>
+                </div>
+                <div id="product-grid" class="product-grid"></div>
+                <div id="product-empty" class="empty-state" hidden>
+                  <div class="empty-illustration" aria-hidden="true">▤</div>
+                  <h3>No encontramos productos</h3>
+                  <p>Prueba con otro nombre o agrega tu primer producto.</p>
+                  <button class="btn btn-secondary" type="button" data-go="inventory">Ir al inventario</button>
+                </div>
+              </div>
+
+              <aside class="cart-panel" aria-label="Ticket actual">
+                <div class="cart-header">
+                  <div>
+                    <p class="eyebrow">Venta en curso</p>
+                    <h2>Ticket actual</h2>
+                  </div>
+                  <button class="btn btn-quiet btn-small" id="clear-cart" type="button" hidden>Vaciar</button>
+                </div>
+                <div id="cart-empty" class="cart-empty">
+                  <div class="cart-empty-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24"><path d="M4 5h3l2 11h9l2-7H8M10 20h.01M17 20h.01"/></svg>
+                  </div>
+                  <strong>Tu ticket está vacío</strong>
+                  <span>Toca un producto o escanea un código para empezar.</span>
+                </div>
+                <div id="cart-lines" class="cart-lines"></div>
+
+                <div class="cart-checkout">
+                  <div class="summary-row">
+                    <span>Subtotal</span>
+                    <strong id="cart-subtotal">$0.00</strong>
+                  </div>
+                  <label class="discount-row" for="discount-input">
+                    <span>Descuento</span>
+                    <span class="money-field"><span>$</span><input id="discount-input" type="number" inputmode="decimal" min="0" step="0.01" value="0" aria-label="Descuento en pesos"></span>
+                  </label>
+                  <div class="total-row">
+                    <span>Total</span>
+                    <strong id="cart-total">$0.00</strong>
+                  </div>
+
+                  <fieldset class="payment-fieldset">
+                    <legend>Forma de pago</legend>
+                    <div class="payment-options" id="payment-options">
+                      <button type="button" class="payment-option is-selected" data-payment="cash" aria-pressed="true">Efectivo</button>
+                      <button type="button" class="payment-option" data-payment="card" aria-pressed="false">Tarjeta</button>
+                      <button type="button" class="payment-option" data-payment="transfer" aria-pressed="false">Transfer.</button>
+                    </div>
+                  </fieldset>
+
+                  <div id="cash-panel" class="cash-panel">
+                    <label for="cash-received">Efectivo recibido</label>
+                    <div class="cash-input-row">
+                      <span class="money-field money-field-large"><span>$</span><input id="cash-received" type="number" inputmode="decimal" min="0" step="0.01" placeholder="0.00"></span>
+                      <button type="button" class="btn btn-quiet btn-small" id="exact-cash">Exacto</button>
+                    </div>
+                    <div class="change-row">
+                      <span>Cambio</span>
+                      <strong id="cash-change">$0.00</strong>
+                    </div>
+                  </div>
+
+                  <button class="btn btn-primary btn-checkout" id="checkout-button" type="button" disabled>
+                    <span id="checkout-label">Cobrar</span>
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+                  </button>
+                </div>
+              </aside>
+            </div>
+          </section>
+
+          <!-- INVENTARIO -->
+          <section class="view" id="view-inventory" hidden>
+            <div class="section-toolbar">
+              <div class="filter-row">
+                <label class="search-field">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m21 21-4.3-4.3M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0Z"/></svg>
+                  <input id="inventory-search" type="search" placeholder="Buscar por nombre o SKU…" aria-label="Buscar en inventario">
+                </label>
+                <select id="inventory-category" aria-label="Filtrar por categoría">
+                  <option value="">Todas las categorías</option>
+                </select>
+                <label class="check-chip"><input type="checkbox" id="inventory-low"> Solo stock bajo</label>
+                <label class="check-chip"><input type="checkbox" id="inventory-inactive"> Incluir archivados</label>
+              </div>
+              <div class="action-row">
+                <button class="btn btn-secondary" id="export-products" type="button">Exportar CSV</button>
+                <button class="btn btn-secondary" id="open-import" type="button">Importar CSV</button>
+                <button class="btn btn-primary" id="open-new-product" type="button">
+                  <span aria-hidden="true">＋</span> Nuevo producto
+                </button>
+              </div>
+            </div>
+            <div class="data-card">
+              <div class="table-scroll">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Código</th>
+                      <th>Producto</th>
+                      <th>Categoría</th>
+                      <th class="num">Precio</th>
+                      <th class="num">Costo</th>
+                      <th class="num">Existencia</th>
+                      <th>Estado</th>
+                      <th class="actions-col">Acciones</th>
+                    </tr>
+                  </thead>
+                  <tbody id="inventory-body"></tbody>
+                </table>
+              </div>
+              <div id="inventory-empty" class="empty-state empty-state-small" hidden>
+                <h3>Sin resultados</h3>
+                <p>Ajusta los filtros o agrega un producto nuevo.</p>
+              </div>
+              <div class="table-footer">
+                <span id="inventory-summary" class="muted"></span>
+                <span class="muted">La existencia solo cambia con ventas, cancelaciones y ajustes auditados.</span>
+              </div>
+            </div>
+          </section>
+
+          <!-- HISTORIAL -->
+          <section class="view" id="view-history" hidden>
+            <div class="section-toolbar">
+              <div class="filter-row">
+                <label class="field-inline">Desde <input type="date" id="history-from"></label>
+                <label class="field-inline">Hasta <input type="date" id="history-to"></label>
+                <select id="history-status" aria-label="Estado de venta">
+                  <option value="">Todas</option>
+                  <option value="completed">Completadas</option>
+                  <option value="voided">Canceladas</option>
+                </select>
+                <button class="btn btn-secondary" id="history-apply" type="button">Aplicar</button>
+              </div>
+              <span class="muted" id="history-summary"></span>
+            </div>
+            <div class="data-card">
+              <div class="table-scroll">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Folio</th>
+                      <th>Fecha y hora</th>
+                      <th>Pago</th>
+                      <th class="num">Artículos</th>
+                      <th class="num">Total</th>
+                      <th>Estado</th>
+                      <th class="actions-col">Detalle</th>
+                    </tr>
+                  </thead>
+                  <tbody id="history-body"></tbody>
+                </table>
+              </div>
+              <div id="history-empty" class="empty-state empty-state-small" hidden>
+                <h3>No hay ventas en este periodo</h3>
+                <p>Cuando cobres un ticket aparecerá aquí, con su detalle completo.</p>
+                <button type="button" class="btn btn-secondary" data-go="pos">Ir a caja</button>
+              </div>
+            </div>
+          </section>
+
+          <!-- REPORTES -->
+          <section class="view" id="view-reports" hidden>
+            <div class="section-toolbar">
+              <div class="filter-row">
+                <label class="field-inline">Desde <input type="date" id="report-from"></label>
+                <label class="field-inline">Hasta <input type="date" id="report-to"></label>
+                <button class="btn btn-primary" id="report-apply" type="button">Actualizar reporte</button>
+              </div>
+              <div class="quick-dates" aria-label="Periodos rápidos">
+                <button type="button" class="btn btn-quiet btn-small" data-report-range="today">Hoy</button>
+                <button type="button" class="btn btn-quiet btn-small" data-report-range="week">7 días</button>
+                <button type="button" class="btn btn-quiet btn-small" data-report-range="month">Mes</button>
+              </div>
+            </div>
+            <div id="low-stock-banner" class="low-stock-banner" hidden></div>
+            <div class="metric-grid">
+              <article class="metric-card metric-featured">
+                <span class="metric-label">Ventas del periodo</span>
+                <strong id="report-revenue">—</strong>
+                <span class="metric-note" id="report-tickets">—</span>
+              </article>
+              <article class="metric-card">
+                <span class="metric-label">Ticket promedio</span>
+                <strong id="report-average">—</strong>
+                <span class="metric-note">Por venta completada</span>
+              </article>
+              <article class="metric-card">
+                <span class="metric-label">Ganancia bruta estimada</span>
+                <strong id="report-profit">—</strong>
+                <span class="metric-note">Precio de venta menos costo registrado</span>
+              </article>
+              <article class="metric-card">
+                <span class="metric-label">Descuentos otorgados</span>
+                <strong id="report-discounts">—</strong>
+                <span class="metric-note" id="report-voided">—</span>
+              </article>
+            </div>
+            <div class="report-grid">
+              <article class="data-card report-card">
+                <div class="card-heading">
+                  <div>
+                    <p class="eyebrow">Dinero que entró</p>
+                    <h2>Por forma de pago</h2>
+                  </div>
+                </div>
+                <div id="payment-breakdown" class="payment-breakdown"></div>
+              </article>
+              <article class="data-card report-card">
+                <div class="card-heading">
+                  <div>
+                    <p class="eyebrow">Lo que más se vendió</p>
+                    <h2>Productos destacados</h2>
+                  </div>
+                </div>
+                <div class="table-scroll">
+                  <table class="compact-table">
+                    <thead><tr><th>Producto</th><th class="num">Piezas</th><th class="num">Ingresos</th></tr></thead>
+                    <tbody id="top-products-body"></tbody>
+                  </table>
+                </div>
+                <div id="top-products-empty" class="empty-state empty-state-small" hidden>
+                  <p>Aún no hay ventas completadas en el periodo.</p>
+                </div>
+              </article>
+            </div>
+            <p class="report-footnote">La ganancia bruta es una estimación basada en el costo capturado al momento de cada venta. No sustituye un reporte contable o fiscal.</p>
+          </section>
+
+          <!-- AJUSTES -->
+          <section class="view" id="view-settings" hidden>
+            <div class="settings-grid">
+              <form class="data-card form-card" id="settings-form">
+                <div class="card-heading">
+                  <div>
+                    <p class="eyebrow">Identidad del negocio</p>
+                    <h2>Datos para tus tickets</h2>
+                  </div>
+                </div>
+                <div class="form-grid">
+                  <label class="field field-wide">Nombre del negocio
+                    <input id="setting-store-name" type="text" maxlength="80" required>
+                  </label>
+                  <label class="field field-wide">Dirección
+                    <input id="setting-store-address" type="text" maxlength="180">
+                  </label>
+                  <label class="field">Teléfono
+                    <input id="setting-store-phone" type="text" maxlength="40">
+                  </label>
+                  <label class="field">RFC / identificador fiscal
+                    <input id="setting-store-tax-id" type="text" maxlength="30">
+                  </label>
+                  <label class="field field-wide">Mensaje al pie del ticket
+                    <input id="setting-receipt-footer" type="text" maxlength="180">
+                  </label>
+                  <label class="field">Símbolo de moneda
+                    <input id="setting-currency-symbol" type="text" maxlength="4" required>
+                  </label>
+                  <label class="field">Stock bajo predeterminado
+                    <input id="setting-low-stock" type="number" min="0" step="1" required>
+                  </label>
+                </div>
+                <label class="switch-row">
+                  <input id="setting-negative-stock" type="checkbox">
+                  <span>
+                    <strong>Permitir existencia negativa al vender</strong>
+                    <small>Úsalo solo si vendes antes de registrar la mercancía. Los ajustes manuales siempre evitan negativos.</small>
+                  </span>
+                </label>
+                <div class="form-actions">
+                  <button type="submit" class="btn btn-primary">Guardar ajustes</button>
+                </div>
+              </form>
+
+              <div class="settings-side">
+                <section class="data-card side-card">
+                  <div class="card-heading">
+                    <div>
+                      <p class="eyebrow">Tus datos son tuyos</p>
+                      <h2>Respaldo local</h2>
+                    </div>
+                  </div>
+                  <p>Crea una copia consistente de la base SQLite. El archivo se guarda en la carpeta <code>backups</code> junto a tus datos.</p>
+                  <button type="button" class="btn btn-secondary" id="backup-button">Crear respaldo ahora</button>
+                  <p class="inline-result" id="backup-result" role="status"></p>
+                </section>
+                <section class="data-card side-card warm-card">
+                  <p class="eyebrow">Migración</p>
+                  <h2>¿Vienes de otro sistema?</h2>
+                  <p>Exporta tus productos a CSV e impórtalos desde Inventario. Acepta columnas como <code>codigo</code>, <code>descripcion</code>, <code>pventa</code>, <code>pcosto</code> y <code>dinventario</code>.</p>
+                  <button type="button" class="btn btn-quiet" data-go="inventory">Ir a Inventario</button>
+                  <p class="muted small">No importes bases de datos desconocidas ni archivos ejecutables. Revisa la guía de migración incluida con el proyecto.</p>
+                </section>
+              </div>
+            </div>
+          </section>
+        </div>
+      </main>
+    </div>
+
+    <!-- PRODUCTO -->
+    <dialog class="modal" id="product-dialog" aria-labelledby="product-modal-title">
+      <form id="product-form" class="modal-card" novalidate>
+        <div class="modal-header">
+          <div>
+            <p class="eyebrow">Inventario</p>
+            <h2 id="product-modal-title">Nuevo producto</h2>
+          </div>
+          <button type="button" class="icon-button" data-close aria-label="Cerrar">×</button>
+        </div>
+        <input type="hidden" id="product-id">
+        <div class="form-grid">
+          <label class="field">Código / SKU <span class="required">*</span>
+            <input id="product-sku" type="text" maxlength="80" autocomplete="off" required>
+          </label>
+          <label class="field">Categoría
+            <span class="inline-select">
+              <select id="product-category"></select>
+              <button type="button" class="btn btn-quiet btn-small" id="new-category-button">＋ Nueva</button>
+            </span>
+          </label>
+          <label class="field field-wide">Nombre del producto <span class="required">*</span>
+            <input id="product-name" type="text" maxlength="160" autocomplete="off" required>
+          </label>
+          <label class="field">Precio de venta <span class="required">*</span>
+            <span class="money-field"><span>$</span><input id="product-price" type="number" inputmode="decimal" min="0" step="0.01" required></span>
+          </label>
+          <label class="field">Costo
+            <span class="money-field"><span>$</span><input id="product-cost" type="number" inputmode="decimal" min="0" step="0.01" value="0"></span>
+          </label>
+          <label class="field" id="product-stock-field">Existencia inicial
+            <input id="product-stock" type="number" inputmode="numeric" min="0" step="1" value="0">
+          </label>
+          <label class="field">Stock bajo (mínimo)
+            <input id="product-min-stock" type="number" inputmode="numeric" min="0" step="1" value="5">
+          </label>
+          <label class="field check-field" id="product-active-field" hidden>
+            <input id="product-active" type="checkbox"> Producto activo (desmarca para archivar)
+          </label>
+        </div>
+        <p class="form-note" id="product-stock-note" hidden>La existencia se modifica con un ajuste de inventario para conservar el historial.</p>
+        <div class="form-error" id="product-form-error" role="alert" hidden></div>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-secondary" data-close>Cancelar</button>
+          <button type="submit" class="btn btn-primary" id="product-submit">Guardar producto</button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- AJUSTE DE EXISTENCIA -->
+    <dialog class="modal" id="stock-dialog" aria-labelledby="stock-modal-title">
+      <form id="stock-form" class="modal-card modal-card-small" novalidate>
+        <div class="modal-header">
+          <div>
+            <p class="eyebrow">Movimiento de inventario</p>
+            <h2 id="stock-modal-title">Ajustar existencia</h2>
+          </div>
+          <button type="button" class="icon-button" data-close aria-label="Cerrar">×</button>
+        </div>
+        <input type="hidden" id="stock-product-id">
+        <div class="stock-product-box">
+          <strong id="stock-product-name"></strong>
+          <span id="stock-product-sku" class="muted"></span>
+        </div>
+        <div class="stock-flow">
+          <div><span class="muted">Actual</span><strong id="stock-current">0</strong></div>
+          <span aria-hidden="true">→</span>
+          <label>Nueva existencia
+            <input id="stock-target" type="number" inputmode="numeric" step="1" required>
+          </label>
+        </div>
+        <div class="form-grid">
+          <label class="field">Motivo
+            <select id="stock-reason">
+              <option value="restock">Compra / reposición a proveedor</option>
+              <option value="adjustment">Ajuste por conteo</option>
+              <option value="loss">Merma o producto dañado</option>
+              <option value="return">Devolución de cliente</option>
+              <option value="other">Otro</option>
+            </select>
+          </label>
+          <label class="field">Nota (opcional)
+            <input id="stock-note" type="text" maxlength="240" placeholder="Ej. factura 1234">
+          </label>
+        </div>
+        <div class="form-error" id="stock-form-error" role="alert" hidden></div>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-secondary" data-close>Cancelar</button>
+          <button type="submit" class="btn btn-primary" id="stock-submit">Aplicar ajuste</button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- IMPORTAR CSV -->
+    <dialog class="modal" id="import-dialog" aria-labelledby="import-modal-title">
+      <form id="import-form" class="modal-card" novalidate>
+        <div class="modal-header">
+          <div>
+            <p class="eyebrow">Inventario</p>
+            <h2 id="import-modal-title">Importar productos desde CSV</h2>
+          </div>
+          <button type="button" class="icon-button" data-close aria-label="Cerrar">×</button>
+        </div>
+        <p>Sube un archivo UTF-8 separado por comas. Si un código ya existe, se actualizan sus datos; la existencia se suma o resta al inventario según la diferencia.</p>
+        <label class="file-drop" for="import-file">
+          <span class="file-drop-icon" aria-hidden="true">⇧</span>
+          <strong>Selecciona tu archivo CSV</strong>
+          <span id="import-file-name" class="muted">Hasta 20,000 filas y 5 MB</span>
+          <input id="import-file" type="file" accept=".csv,text/csv" required>
+        </label>
+        <details class="help-details">
+          <summary>Columnas que reconoce el importador</summary>
+          <p><code>sku</code> (o <code>codigo</code>), <code>nombre</code> (o <code>descripcion</code>), <code>categoria</code>, <code>precio</code> (o <code>pventa</code>), <code>costo</code>, <code>existencia</code>, <code>minimo</code>.</p>
+          <p>Ejemplo: <code>sku,nombre,categoria,precio,costo,existencia,minimo</code></p>
+        </details>
+        <div class="form-error import-errors" id="import-errors" role="alert" hidden></div>
+        <div class="form-success" id="import-success" role="status" hidden></div>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-secondary" data-close>Cerrar</button>
+          <button type="submit" class="btn btn-primary" id="import-submit">Importar archivo</button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- DETALLE DE VENTA -->
+    <dialog class="modal modal-wide" id="sale-dialog" aria-labelledby="sale-modal-title">
+      <div class="modal-card">
+        <div class="modal-header">
+          <div>
+            <p class="eyebrow" id="sale-modal-eyebrow">Detalle de venta</p>
+            <h2 id="sale-modal-title">Ticket</h2>
+          </div>
+          <button type="button" class="icon-button" data-close aria-label="Cerrar">×</button>
+        </div>
+        <div id="sale-success-banner" class="sale-success-banner" hidden>
+          <span class="success-check" aria-hidden="true">✓</span>
+          <div><strong>Venta cobrada</strong><span>El inventario y el corte ya están actualizados.</span></div>
+        </div>
+        <div id="sale-detail-body"></div>
+        <div class="void-box" id="void-box" hidden>
+          <label for="void-reason">Motivo de cancelación</label>
+          <div class="void-row">
+            <input id="void-reason" type="text" maxlength="240" placeholder="Ej. cobro duplicado o devolución completa">
+            <button type="button" class="btn btn-danger btn-secondary" id="void-button">Cancelar venta</button>
+          </div>
+          <p class="muted small">Cancelar devuelve las piezas al inventario y excluye la venta de los reportes. No se puede deshacer.</p>
+        </div>
+        <div class="form-error" id="sale-error" role="alert" hidden></div>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-secondary" data-close>Cerrar</button>
+          <button type="button" class="btn btn-primary" id="print-sale-button">Imprimir ticket</button>
+        </div>
+      </div>
+    </dialog>
+
+    <!-- SOLO PARA IMPRESIÓN -->
+    <div id="receipt-print" aria-hidden="true"></div>
+    <div id="toasts" class="toast-stack" aria-live="polite" aria-atomic="false"></div>
+
+    <script src="/app.js" defer></script>
+  </body>
+</html>

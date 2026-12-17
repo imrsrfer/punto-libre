@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "punto-libre"
+version = "0.1.0"
+description = "Local-first, dependency-free point of sale for small neighborhood stores"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "Punto Libre contributors" }]
+keywords = ["pos", "point-of-sale", "sqlite", "abarrotes", "open-source"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Environment :: Web Environment",
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Topic :: Office/Business :: Financial :: Accounting",
+]
+dependencies = []
+
+[project.scripts]
+punto-libre = "puntolibre.cli:main"
+
+[tool.setuptools]
+packages = ["puntolibre"]
