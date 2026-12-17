@@ -17,10 +17,23 @@ from .errors import (
     NotFoundError,
     ValidationError,
 )
+from .fiscal import (
+    TAX_LABELS,
+    allocate_discount_cents,
+    build_fiscal_draft,
+    fiscal_readiness,
+    normalize_tax_code,
+)
 from .migration import parse_products_csv, products_to_csv
+from .payments import (
+    LEGACY_PAYMENT_CLASS,
+    PAYMENT_LABELS,
+    PAYMENT_METHODS,
+    ManualPaymentGateway,
+    PaymentCaptureGateway,
+    verify_yappy_ipn_hash,
+)
 
-PAYMENT_METHODS = ("cash", "card", "transfer")
-PAYMENT_LABELS = {"cash": "Efectivo", "card": "Tarjeta", "transfer": "Transferencia"}
 MANUAL_STOCK_REASONS = {"restock", "adjustment", "loss", "return", "other"}
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
@@ -80,12 +93,25 @@ def _like_pattern(query: str) -> str:
     return f"%{escaped}%"
 
 
+def _tax_code_value(value: Any) -> str:
+    try:
+        return normalize_tax_code(value)
+    except ValueError as exc:
+        raise ValidationError(str(exc)) from exc
+
+
 class POSService:
     """A small service layer shared by the HTTP API and CLI."""
 
-    def __init__(self, database: Database, clock: Callable[[], str] | None = None):
+    def __init__(
+        self,
+        database: Database,
+        clock: Callable[[], str] | None = None,
+        payment_gateway: PaymentCaptureGateway | None = None,
+    ):
         self.db = database
         self.clock = clock or _now
+        self.payment_gateway = payment_gateway or ManualPaymentGateway()
 
     # ------------------------------------------------------------------ settings
     def get_settings(self) -> dict[str, Any]:
@@ -93,22 +119,21 @@ class POSService:
             rows = conn.execute("SELECT key, value FROM settings").fetchall()
         raw = dict(DEFAULT_SETTINGS)
         raw.update({row["key"]: row["value"] for row in rows})
-        return {
-            "store_name": raw["store_name"],
-            "store_address": raw["store_address"],
-            "store_phone": raw["store_phone"],
-            "store_tax_id": raw["store_tax_id"],
-            "receipt_footer": raw["receipt_footer"],
-            "currency_symbol": raw["currency_symbol"],
-            "low_stock_default": int(raw["low_stock_default"]),
-            "allow_negative_stock": raw["allow_negative_stock"] == "1",
-        }
+        settings: dict[str, Any] = {}
+        for key in DEFAULT_SETTINGS:
+            if key == "low_stock_default":
+                settings[key] = int(raw[key])
+            elif key in {"allow_negative_stock", "dgi_certificate_ready"}:
+                settings[key] = raw[key] == "1"
+            else:
+                settings[key] = raw[key]
+        return settings
 
     def update_settings(self, data: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(data, dict):
             raise ValidationError("La configuración debe ser un objeto.")
-        allowed = set(DEFAULT_SETTINGS) - {"low_stock_default", "allow_negative_stock"}
-        unknown = set(data) - allowed - {"low_stock_default", "allow_negative_stock"}
+        allowed = set(DEFAULT_SETTINGS)
+        unknown = set(data) - allowed
         if unknown:
             raise ValidationError("Hay ajustes desconocidos: " + ", ".join(sorted(unknown)))
         limits = {
@@ -118,8 +143,21 @@ class POSService:
             "store_tax_id": 30,
             "receipt_footer": 180,
             "currency_symbol": 4,
+            "country_code": 2,
+            "locale": 10,
+            "currency_code": 3,
+            "ruc_dv": 2,
+            "legal_name": 200,
+            "fiscal_email": 120,
+            "dgi_branch_code": 4,
+            "dgi_billing_point": 3,
+            "dgi_location_code": 8,
+            "dgi_province": 50,
+            "dgi_district": 50,
+            "dgi_corregimiento": 50,
+            "dgi_pac_provider": 80,
+            "dgi_pac_endpoint": 300,
         }
-        current = self.get_settings()
         updates: dict[str, str] = {}
         for key, max_length in limits.items():
             if key in data:
@@ -134,6 +172,18 @@ class POSService:
             if not isinstance(data["allow_negative_stock"], bool):
                 raise ValidationError("allow_negative_stock debe ser verdadero o falso.")
             updates["allow_negative_stock"] = "1" if data["allow_negative_stock"] else "0"
+        if "dgi_certificate_ready" in data:
+            if not isinstance(data["dgi_certificate_ready"], bool):
+                raise ValidationError("dgi_certificate_ready debe ser verdadero o falso.")
+            updates["dgi_certificate_ready"] = "1" if data["dgi_certificate_ready"] else "0"
+        if "taxpayer_type" in data:
+            if data["taxpayer_type"] not in {"1", "2"}:
+                raise ValidationError("taxpayer_type debe ser 1 (natural) o 2 (jurídico).")
+            updates["taxpayer_type"] = data["taxpayer_type"]
+        if "dgi_environment" in data:
+            if data["dgi_environment"] not in {"test", "production"}:
+                raise ValidationError("dgi_environment debe ser test o production.")
+            updates["dgi_environment"] = data["dgi_environment"]
         if updates:
             with self.db.transaction() as conn:
                 for key, value in updates.items():
@@ -179,7 +229,7 @@ class POSService:
     def _product_sql() -> str:
         return (
             "SELECT p.id, p.sku, p.name, p.category_id, c.name AS category_name, "
-            "p.price_cents, p.cost_cents, p.stock, p.min_stock, p.active, "
+            "p.price_cents, p.cost_cents, p.stock, p.min_stock, p.tax_code, p.active, "
             "p.created_at, p.updated_at "
             "FROM products p LEFT JOIN categories c ON c.id = p.category_id "
         )
@@ -243,6 +293,7 @@ class POSService:
             "cost_cents",
             "stock",
             "min_stock",
+            "tax_code",
             "active",
         }
         unknown = set(data) - allowed
@@ -271,6 +322,7 @@ class POSService:
                 "min_stock",
                 maximum=10**9,
             )
+            values["tax_code"] = _tax_code_value(data.get("tax_code", "01"))
             values["active"] = 1 if data.get("active", True) else 0
             if not isinstance(data.get("active", True), (bool, int)):
                 raise ValidationError("active debe ser verdadero o falso.")
@@ -292,6 +344,8 @@ class POSService:
                 values["min_stock"] = _integer(
                     data["min_stock"], "min_stock", maximum=10**9
                 )
+            if "tax_code" in data:
+                values["tax_code"] = _tax_code_value(data["tax_code"])
             if "active" in data:
                 if not isinstance(data["active"], (bool, int)):
                     raise ValidationError("active debe ser verdadero o falso.")
@@ -308,8 +362,8 @@ class POSService:
                 values["category_id"] = self._check_category(conn, values.get("category_id"))
                 cursor = conn.execute(
                     "INSERT INTO products(sku, name, category_id, price_cents, cost_cents, "
-                    "stock, min_stock, active, created_at, updated_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "stock, min_stock, tax_code, active, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         values["sku"],
                         values["name"],
@@ -318,6 +372,7 @@ class POSService:
                         values["cost_cents"],
                         values["stock"],
                         values["min_stock"],
+                        values["tax_code"],
                         values["active"],
                         now,
                         now,
@@ -448,7 +503,9 @@ class POSService:
         items = self._validate_sale_items(data.get("items"))
         payment = data.get("payment_method")
         if payment not in PAYMENT_METHODS:
-            raise ValidationError("El método de pago debe ser cash, card o transfer.")
+            raise ValidationError(
+                "El método de pago debe ser cash, card, clave, yappy, ach o transfer."
+            )
         discount = _integer(data.get("discount_cents", 0), "discount_cents", maximum=10**13)
         settings = self.get_settings()
         now = self.clock()
@@ -456,7 +513,7 @@ class POSService:
         placeholders = ",".join("?" for _ in product_ids)
         with self.db.transaction() as conn:
             rows = conn.execute(
-                f"SELECT id, sku, name, price_cents, cost_cents, stock, active "
+                f"SELECT id, sku, name, price_cents, cost_cents, stock, tax_code, active "
                 f"FROM products WHERE id IN ({placeholders})",
                 product_ids,
             ).fetchall()
@@ -507,6 +564,7 @@ class POSService:
                         "unit_price_cents": product["price_cents"],
                         "unit_cost_cents": product["cost_cents"],
                         "quantity": quantity,
+                        "tax_code": product["tax_code"],
                         "line_total_cents": line_total,
                     }
                 )
@@ -528,14 +586,20 @@ class POSService:
             else:
                 paid = total
                 change = 0
+            capture = self.payment_gateway.capture(
+                method=payment,
+                total_cents=total,
+                reference=data.get("payment_reference"),
+            )
             next_id = conn.execute(
                 "SELECT COALESCE(MAX(id), 0) + 1 FROM sales"
             ).fetchone()[0]
             folio = f"V-{next_id:06d}"
             conn.execute(
                 "INSERT INTO sales(id, folio, created_at, subtotal_cents, discount_cents, "
-                "total_cents, paid_cents, change_cents, payment_method, status) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'completed')",
+                "total_cents, paid_cents, change_cents, payment_method, payment_rail, "
+                "payment_reference, status) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'completed')",
                 (
                     next_id,
                     folio,
@@ -545,14 +609,16 @@ class POSService:
                     total,
                     paid,
                     change,
-                    payment,
+                    LEGACY_PAYMENT_CLASS[payment],
+                    capture.method,
+                    capture.reference,
                 ),
             )
             for line in lines:
                 conn.execute(
                     "INSERT INTO sale_items(sale_id, product_id, sku, name, unit_price_cents, "
-                    "unit_cost_cents, quantity, line_total_cents) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    "unit_cost_cents, quantity, tax_code, line_total_cents) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         next_id,
                         line["product_id"],
@@ -561,6 +627,7 @@ class POSService:
                         line["unit_price_cents"],
                         line["unit_cost_cents"],
                         line["quantity"],
+                        line["tax_code"],
                         line["line_total_cents"],
                     ),
                 )
@@ -590,6 +657,15 @@ class POSService:
             "AS line_count FROM sales s "
         )
 
+    @staticmethod
+    def _sale_dict(row: sqlite3.Row) -> dict[str, Any]:
+        sale = dict(row)
+        # payment_method is the rail the cashier chose (yappy, clave, ...).
+        # The legacy settlement class stays in the payment_rail/payment_method columns
+        # only for database compatibility.
+        sale["payment_method"] = sale.get("payment_rail") or sale["payment_method"]
+        return sale
+
     def list_sales(
         self,
         *,
@@ -617,7 +693,7 @@ class POSService:
         sql += "ORDER BY s.created_at DESC, s.id DESC LIMIT 500"
         with self.db.read() as conn:
             rows = conn.execute(sql, params).fetchall()
-        return [dict(row) for row in rows]
+        return [self._sale_dict(row) for row in rows]
 
     def get_sale(self, sale_id: int) -> dict[str, Any]:
         with self.db.read() as conn:
@@ -632,7 +708,7 @@ class POSService:
                 "WHERE si.sale_id = ? ORDER BY si.id",
                 (sale_id,),
             ).fetchall()
-        sale = dict(row)
+        sale = self._sale_dict(row)
         sale["items"] = [dict(item) for item in items]
         sale["profit_cents"] = (
             sum(
@@ -642,6 +718,32 @@ class POSService:
             - sale["discount_cents"]
         )
         return sale
+
+    def get_fiscal_readiness(self) -> dict[str, Any]:
+        return fiscal_readiness(self.get_settings())
+
+    def fiscal_draft(self, sale_id: int) -> dict[str, Any]:
+        sale = self.get_sale(sale_id)
+        if sale["status"] == "voided":
+            raise ConflictError(
+                "Una venta cancelada no se puede preparar para facturación.",
+                code="sale_not_fiscalizable",
+            )
+        return build_fiscal_draft(sale, self.get_settings(), self.clock())
+
+    @staticmethod
+    def verify_yappy_ipn(
+        secret_key_base64: str,
+        order_id: str,
+        status: str,
+        domain: str,
+        received_hash: str,
+    ) -> bool:
+        """Expose Banco General's documented Yappy IPN signature verification."""
+
+        return verify_yappy_ipn_hash(
+            secret_key_base64, order_id, status, domain, received_hash
+        )
 
     def void_sale(self, sale_id: int, data: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(data, dict):
@@ -717,10 +819,13 @@ class POSService:
                 "AS profit_cents FROM sales s " + where,
                 (from_date, to_date),
             ).fetchone()
+            payment_expr = (
+                "CASE WHEN s.payment_rail <> '' THEN s.payment_rail ELSE s.payment_method END"
+            )
             by_payment = conn.execute(
-                "SELECT s.payment_method, COUNT(*) AS tickets, "
+                f"SELECT {payment_expr} AS payment_method, COUNT(*) AS tickets, "
                 "COALESCE(SUM(s.total_cents), 0) AS total_cents "
-                "FROM sales s " + where + " GROUP BY s.payment_method",
+                "FROM sales s " + where + f" GROUP BY {payment_expr}",
                 (from_date, to_date),
             ).fetchall()
             top_rows = conn.execute(
@@ -752,18 +857,9 @@ class POSService:
         for lines in by_sale.values():
             subtotal = lines[0]["subtotal_cents"]
             discount = lines[0]["discount_cents"]
-            if discount and subtotal:
-                allocations = [discount * line["line_total_cents"] // subtotal for line in lines]
-                remainder = discount - sum(allocations)
-                order = sorted(
-                    range(len(lines)),
-                    key=lambda index: discount * lines[index]["line_total_cents"] % subtotal,
-                    reverse=True,
-                )
-                for index in order[:remainder]:
-                    allocations[index] += 1
-            else:
-                allocations = [0] * len(lines)
+            allocations = allocate_discount_cents(
+                subtotal, discount, [line["line_total_cents"] for line in lines]
+            )
             for line, allocated_discount in zip(lines, allocations):
                 entry = top_stats.setdefault(
                     line["product_id"],
@@ -814,7 +910,7 @@ class POSService:
         with self.db.transaction() as conn:
             existing = conn.execute(
                 "SELECT id, sku, name, category_id, price_cents, cost_cents, stock, "
-                "min_stock, active FROM products"
+                "min_stock, tax_code, active FROM products"
             ).fetchall()
             by_sku = {row["sku"].casefold(): dict(row) for row in existing}
             categories = {
@@ -839,10 +935,11 @@ class POSService:
                         else settings["low_stock_default"]
                     )
                     stock = row.stock or 0
+                    tax_code = row.tax_code or "01"
                     cursor = conn.execute(
                         "INSERT INTO products(sku, name, category_id, price_cents, "
-                        "cost_cents, stock, min_stock, active, created_at, updated_at) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
+                        "cost_cents, stock, min_stock, tax_code, active, created_at, updated_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
                         (
                             row.sku,
                             row.name,
@@ -851,6 +948,7 @@ class POSService:
                             row.cost_cents,
                             stock,
                             minimum,
+                            tax_code,
                             now,
                             now,
                         ),
@@ -871,6 +969,7 @@ class POSService:
                         "cost_cents": row.cost_cents,
                         "stock": stock,
                         "min_stock": minimum,
+                        "tax_code": tax_code,
                         "active": 1,
                     }
                     inserted += 1
@@ -886,6 +985,9 @@ class POSService:
                     changed = any(current[key] != value for key, value in new_values.items())
                     if row.min_stock is not None and current["min_stock"] != row.min_stock:
                         new_values["min_stock"] = row.min_stock
+                        changed = True
+                    if row.tax_code is not None and current["tax_code"] != row.tax_code:
+                        new_values["tax_code"] = row.tax_code
                         changed = True
                     stock_delta = 0
                     if row.stock is not None and current["stock"] != row.stock:

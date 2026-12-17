@@ -10,6 +10,7 @@ backups/
 .test-tmp/
 .venv/
 venv/
+node_modules/
 .idea/
 .vscode/
 Thumbs.db

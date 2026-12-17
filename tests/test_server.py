@@ -65,7 +65,7 @@ class ServerTestCase(unittest.TestCase):
     def test_health_static_and_security_headers(self) -> None:
         response, payload = self.json_request("GET", "/api/health")
         self.assertEqual(response.status, 200)
-        self.assertEqual(payload, {"status": "ok", "version": "0.1.0"})
+        self.assertEqual(payload, {"status": "ok", "version": "0.2.0"})
         self.assertIn("default-src 'self'", response.getheader("Content-Security-Policy"))
         self.assertEqual(response.getheader("X-Content-Type-Options"), "nosniff")
         response, raw = self.request("GET", "/")

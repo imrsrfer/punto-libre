@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from .errors import ImportValidationError
+from .fiscal import normalize_tax_code
 
 MAX_IMPORT_ROWS = 20_000
 
@@ -21,6 +22,7 @@ HEADER_ALIASES: dict[str, tuple[str, ...]] = {
     "cost": ("costo", "pcosto", "costo_compra", "cost"),
     "stock": ("existencia", "stock", "inventario", "dinventario", "cantidad"),
     "min_stock": ("minimo", "min_stock", "dinvminimo", "stock_minimo", "min"),
+    "tax_code": ("itbms", "codigo_itbms", "tasa_itbms", "tax_code", "impuesto"),
 }
 
 
@@ -31,10 +33,10 @@ def normalize_header(value: str) -> str:
 
 
 def parse_money_to_cents(value: object, field: str) -> int:
-    """Parse a human-entered MXN amount without binary floating-point errors."""
+    """Parse a localized USD/PAB amount without binary floating-point errors."""
 
     text = str(value).strip().replace("\u00a0", " ").replace(" ", "")
-    text = re.sub(r"(?i)MXN|\$", "", text).strip()
+    text = re.sub(r"(?i)MXN|USD|PAB|B/\.|\$", "", text).strip()
     if not text:
         raise ValueError(f"{field} es obligatorio")
     if not re.fullmatch(r"[+-]?[0-9.,]+", text):
@@ -93,6 +95,7 @@ class ImportRow:
     cost_cents: int
     stock: int | None
     min_stock: int | None
+    tax_code: str | None
 
 
 def parse_products_csv(text: str, *, default_min_stock: int = 5) -> list[ImportRow]:
@@ -184,6 +187,7 @@ def parse_products_csv(text: str, *, default_min_stock: int = 5) -> list[ImportR
         cost = 0
         stock = None
         minimum = None
+        tax_code = None
         try:
             price = parse_money_to_cents(cell(raw, "price") or "", "precio")
         except ValueError as exc:
@@ -206,6 +210,12 @@ def parse_products_csv(text: str, *, default_min_stock: int = 5) -> list[ImportR
                 minimum = parse_integer(min_text, "mínimo")
             except ValueError as exc:
                 line_errors.append(str(exc))
+        tax_text = cell(raw, "tax_code")
+        if tax_text:
+            try:
+                tax_code = normalize_tax_code(tax_text)
+            except ValueError as exc:
+                line_errors.append(str(exc))
         if line_errors:
             errors.append({"line": line_number, "message": "; ".join(line_errors)})
             if len(errors) >= 50:
@@ -222,6 +232,7 @@ def parse_products_csv(text: str, *, default_min_stock: int = 5) -> list[ImportR
                 cost_cents=cost,
                 stock=stock,
                 min_stock=minimum,
+                tax_code=tax_code,
             )
         )
     if errors:
@@ -243,7 +254,17 @@ def products_to_csv(rows: list[dict[str, object]]) -> str:
     output = io.StringIO(newline="")
     writer = csv.writer(output, lineterminator="\r\n")
     writer.writerow(
-        ["sku", "nombre", "categoria", "precio", "costo", "existencia", "minimo", "activo"]
+        [
+            "sku",
+            "nombre",
+            "categoria",
+            "itbms",
+            "precio",
+            "costo",
+            "existencia",
+            "minimo",
+            "activo",
+        ]
     )
     for row in rows:
         writer.writerow(
@@ -251,6 +272,7 @@ def products_to_csv(rows: list[dict[str, object]]) -> str:
                 row["sku"],
                 row["name"],
                 row.get("category_name") or "",
+                row.get("tax_code") or "01",
                 f"{int(row['price_cents']) / 100:.2f}",
                 f"{int(row['cost_cents']) / 100:.2f}",
                 row["stock"],

@@ -65,6 +65,8 @@ class ServiceTestCase(unittest.TestCase):
             "discount_cents": 0,
         }
         payload.update(overrides)
+        if payload.get("payment_method", "cash") != "cash" and "payment_reference" not in payload:
+            payload["payment_reference"] = "REF-PRUEBA"
         return self.service.create_sale(payload)
 
     # --------------------------------------------------------------- products
@@ -443,9 +445,9 @@ class ServiceTestCase(unittest.TestCase):
         exported = self.service.export_products_csv()
         self.assertTrue(exported.startswith("\ufeff"))
         rows = list(csv.reader(io.StringIO(exported.lstrip("\ufeff"))))
-        self.assertEqual(rows[0], ["sku", "nombre", "categoria", "precio", "costo", "existencia", "minimo", "activo"])
-        self.assertEqual(rows[1][:7], ["L1", "Leche entera", "Lácteos", "27.50", "23.00", "6", "2"])
-        self.assertEqual(rows[1][7], "0")
+        self.assertEqual(rows[0], ["sku", "nombre", "categoria", "itbms", "precio", "costo", "existencia", "minimo", "activo"])
+        self.assertEqual(rows[1][:8], ["L1", "Leche entera", "Lácteos", "01", "27.50", "23.00", "6", "2"])
+        self.assertEqual(rows[1][8], "0")
 
     # --------------------------------------------------------------- settings
     def test_settings_round_trip_and_validation(self) -> None:

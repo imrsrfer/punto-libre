@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 DEFAULT_SETTINGS: dict[str, str] = {
     "store_name": "Mi tienda",
@@ -19,6 +19,23 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "currency_symbol": "$",
     "low_stock_default": "5",
     "allow_negative_stock": "0",
+    "country_code": "PA",
+    "locale": "es-PA",
+    "currency_code": "USD",
+    "ruc_dv": "",
+    "taxpayer_type": "2",
+    "legal_name": "",
+    "fiscal_email": "",
+    "dgi_branch_code": "0000",
+    "dgi_billing_point": "001",
+    "dgi_environment": "test",
+    "dgi_location_code": "",
+    "dgi_province": "",
+    "dgi_district": "",
+    "dgi_corregimiento": "",
+    "dgi_pac_provider": "",
+    "dgi_pac_endpoint": "",
+    "dgi_certificate_ready": "0",
 }
 
 SCHEMA_SQL = """
@@ -41,6 +58,7 @@ CREATE TABLE IF NOT EXISTS products (
     cost_cents INTEGER NOT NULL DEFAULT 0 CHECK (cost_cents >= 0),
     stock INTEGER NOT NULL DEFAULT 0,
     min_stock INTEGER NOT NULL DEFAULT 0 CHECK (min_stock >= 0),
+    tax_code TEXT NOT NULL DEFAULT '01' CHECK (tax_code IN ('00', '01', '02', '03')),
     active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -56,6 +74,8 @@ CREATE TABLE IF NOT EXISTS sales (
     paid_cents INTEGER NOT NULL CHECK (paid_cents >= 0),
     change_cents INTEGER NOT NULL DEFAULT 0 CHECK (change_cents >= 0),
     payment_method TEXT NOT NULL CHECK (payment_method IN ('cash', 'card', 'transfer')),
+    payment_rail TEXT NOT NULL DEFAULT '',
+    payment_reference TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'completed' CHECK (status IN ('completed', 'voided')),
     voided_at TEXT,
     void_reason TEXT
@@ -70,6 +90,7 @@ CREATE TABLE IF NOT EXISTS sale_items (
     unit_price_cents INTEGER NOT NULL CHECK (unit_price_cents >= 0),
     unit_cost_cents INTEGER NOT NULL CHECK (unit_cost_cents >= 0),
     quantity INTEGER NOT NULL CHECK (quantity > 0),
+    tax_code TEXT NOT NULL DEFAULT '01' CHECK (tax_code IN ('00', '01', '02', '03')),
     line_total_cents INTEGER NOT NULL CHECK (line_total_cents >= 0)
 );
 
@@ -125,6 +146,31 @@ class Database:
                 raise RuntimeError(
                     f"La base usa la versión {version}, más nueva que la soportada ({SCHEMA_VERSION})."
                 )
+            if version < 2:
+                self._add_column_if_missing(
+                    conn,
+                    "products",
+                    "tax_code",
+                    "TEXT NOT NULL DEFAULT '01' CHECK (tax_code IN ('00', '01', '02', '03'))",
+                )
+                self._add_column_if_missing(
+                    conn,
+                    "sales",
+                    "payment_rail",
+                    "TEXT NOT NULL DEFAULT ''",
+                )
+                self._add_column_if_missing(
+                    conn,
+                    "sales",
+                    "payment_reference",
+                    "TEXT NOT NULL DEFAULT ''",
+                )
+                self._add_column_if_missing(
+                    conn,
+                    "sale_items",
+                    "tax_code",
+                    "TEXT NOT NULL DEFAULT '01' CHECK (tax_code IN ('00', '01', '02', '03'))",
+                )
             conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             for key, value in DEFAULT_SETTINGS.items():
                 conn.execute(
@@ -132,6 +178,14 @@ class Database:
                 )
         finally:
             conn.close()
+
+    @staticmethod
+    def _add_column_if_missing(
+        conn: sqlite3.Connection, table: str, column: str, definition: str
+    ) -> None:
+        columns = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+        if column not in columns:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
 
     @contextmanager
     def read(self) -> Iterator[sqlite3.Connection]:

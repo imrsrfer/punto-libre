@@ -131,15 +131,36 @@ try {
   const agua = $$(".product-card").find((card) => card.textContent.includes("Agua natural 1.5 L"));
   click(agua);
   click(agua);
-  click($$(".payment-option").find((button) => button.dataset.payment === "card"));
+  click($$(".payment-option").find((button) => button.dataset.payment === "yappy"));
   assert.equal($("#cash-panel").hidden, true);
+  assert.equal($("#electronic-payment-panel").hidden, false);
+  assert.match($("#payment-reference-label").textContent, /Yappy/);
   assert.equal($("#cart-total").textContent, "$36.00");
+  assert.match($("#checkout-button").textContent, /Cobrar/);
+  click("#checkout-button");
+  assert.equal($("#sale-dialog").hasAttribute("open"), false);
+  assert.match($("#toasts").textContent, /referencia de confirmación de Yappy/);
+  setValue($("#payment-reference"), "YAPPY-778899");
   click("#checkout-button");
   await waitFor(
     () => $("#sale-dialog").hasAttribute("open") && $("#sale-modal-title").textContent === "V-000002",
     "card sale dialog"
   );
-  assert.match($("#sale-detail-body").textContent, /Tarjeta/);
+  assert.match($("#sale-detail-body").textContent, /Yappy/);
+  assert.match($("#sale-detail-body").textContent, /YAPPY-778899/);
+  click("#fiscal-draft-button");
+  await waitFor(
+    () => $("#fiscal-dialog").hasAttribute("open") && $("#fiscal-draft-output").textContent.includes("panama-dgi-draft"),
+    "fiscal integration draft dialog"
+  );
+  const fiscalDraft = JSON.parse($("#fiscal-draft-output").textContent);
+  assert.equal(fiscalDraft.official_document, false);
+  assert.equal(fiscalDraft.totals.total_cents, 3600);
+  assert.equal(fiscalDraft.payment.method, "yappy");
+  assert.equal(fiscalDraft.payment.reference, "YAPPY-778899");
+  assert.match($("#fiscal-draft-status").textContent, /requisito/);
+  click($("#fiscal-dialog .modal-header [data-close]"));
+  assert.equal($("#fiscal-dialog").hasAttribute("open"), false);
   click($("#sale-dialog .modal-header [data-close]"));
 
   nav("Reportes");
@@ -147,7 +168,7 @@ try {
   assert.equal($("#report-profit").textContent, "$11.00");
   assert.equal($("#report-tickets").textContent, "1 venta(s) completada(s)");
   assert.match($("#report-voided").textContent, /1 venta\(s\) cancelada/);
-  assert.match($("#payment-breakdown").textContent, /Tarjeta1 ticket\(s\) · \$36\.00/);
+  assert.match($("#payment-breakdown").textContent, /Yappy1 ticket\(s\) · \$36\.00/);
   assert.match($("#top-products-body").textContent, /Agua natural 1\.5 L/);
 
   nav("Historial");
@@ -166,6 +187,7 @@ try {
   setValue(categorySelect, botanas.value, "change");
   setValue($("#product-price"), "12.50");
   setValue($("#product-cost"), "8");
+  setValue($("#product-tax-code"), "00", "change");
   setValue($("#product-stock"), "7");
   setValue($("#product-min-stock"), "2");
   click("#product-submit");
@@ -173,6 +195,7 @@ try {
   setValue($("#inventory-search"), "TEST-001");
   await waitFor(() => $$("#inventory-body tr").length === 1, "new product appears in inventory");
   assert.match($("#inventory-body tr").textContent, /Galletas <img src=x/);
+  assert.match($("#inventory-body tr").textContent, /Exento/);
   assert.equal(window.__xss, undefined);
   click($$("#inventory-body .link-button").find((button) => button.textContent === "Ajustar"));
   await waitFor(() => $("#stock-dialog").hasAttribute("open"), "stock dialog opens");
@@ -182,10 +205,13 @@ try {
   click("#stock-submit");
   await waitFor(() => !$("#stock-dialog").hasAttribute("open"), "stock dialog closes");
   await waitFor(
-    () => $$("#inventory-body tr")[0]?.querySelector("td:nth-child(6)")?.textContent.trim() === "5",
+    () => $$("#inventory-body tr")[0]?.querySelector('td[data-field="stock"]')?.textContent.trim() === "5",
     "stock badge updates after adjustment"
   );
-  assert.equal($$("#inventory-body tr")[0].querySelector(".badge").textContent, "Disponible");
+  assert.equal(
+    $$("#inventory-body tr")[0].querySelector('td[data-field="status"] .badge').textContent,
+    "Disponible"
+  );
 
   click("#open-import");
   await waitFor(() => $("#import-dialog").hasAttribute("open"), "import dialog opens");
@@ -211,9 +237,28 @@ try {
   setValue($("#setting-store-address"), "Calle Principal 10, Centro");
   setValue($("#setting-store-phone"), "555 123 4567");
   setValue($("#setting-receipt-footer"), "Gracias por comprar en el barrio");
+  setValue($("#setting-store-tax-id"), "123456789");
+  setValue($("#setting-ruc-dv"), "12");
+  setValue($("#setting-legal-name"), "Abarrotes Prueba, S.A.");
+  setValue($("#setting-fiscal-email"), "fiscal@abarrotes.example.pa");
+  setValue($("#setting-taxpayer-type"), "2");
+  setValue($("#setting-dgi-environment"), "test");
+  setValue($("#setting-dgi-branch"), "0000");
+  setValue($("#setting-dgi-point"), "001");
+  setValue($("#setting-dgi-location-code"), "08010101");
+  setValue($("#setting-dgi-province"), "Panamá");
+  setValue($("#setting-dgi-district"), "Panamá");
+  setValue($("#setting-dgi-corregimiento"), "Curundú");
+  setValue($("#setting-dgi-pac-provider"), "PAC de prueba");
+  setValue($("#setting-dgi-pac-endpoint"), "https://pac.example.pa/recepcion");
+  $("#setting-dgi-cert-ready").checked = true;
+  $("#setting-dgi-cert-ready").dispatchEvent(new window.Event("change", { bubbles: true }));
   click($('#settings-form button[type="submit"]'));
   await waitFor(() => $("#store-name-top").textContent === "Abarrotes Prueba", "store name update");
   assert.equal(document.title, "Abarrotes Prueba · Punto Libre");
+  await waitFor(() => $("#fiscal-readiness .fiscal-check.is-ok"), "fiscal readiness update");
+  assert.equal($$("#fiscal-readiness .fiscal-check.is-missing").length, 0);
+  assert.match($("#fiscal-readiness").textContent, /Datos mínimos completos/);
   click("#backup-button");
   await waitFor(() => $("#backup-result").textContent.includes("Respaldo creado"), "backup result");
 
@@ -227,12 +272,12 @@ try {
         "cash sale with discount/change",
         "printable receipt",
         "history and void",
-        "card sale",
+        "Yappy sale with required reference and fiscal draft preview",
         "reports",
         "new product with HTML payload escaped",
         "stock adjustment",
         "CSV import",
-        "settings and backup",
+        "settings, DGI readiness and backup",
       ],
     })
   );

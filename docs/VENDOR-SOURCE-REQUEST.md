@@ -1,6 +1,6 @@
 # Borrador de solicitud a BAMBU CODE
 
-Este texto es una plantilla, no una comunicación enviada. Ajústalo a tus datos y envíalo por el canal oficial de contacto o soporte de Eleventa. No implica que el proveedor haya aceptado nada.
+Este texto es una plantilla, no una comunicación enviada. Puede servir si la conversación con el proveedor fue verbal y necesitas dejar por escrito el alcance de la adaptación autorizada. Ajústalo a tus datos y envíalo por el canal oficial de contacto o soporte de Eleventa. No implica que el proveedor haya aceptado nada.
 
 ---
 

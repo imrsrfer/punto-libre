@@ -1,129 +1,149 @@
-# Architecture and verification
+# Arquitectura, API y verificaciones
 
-## Overview
+## Vista general
 
-Punto Libre is a local web application with three layers and no runtime dependencies beyond Python's standard library.
+Punto Libre es una aplicación web local con tres capas y sin dependencias de ejecución más allá de la biblioteca estándar de Python.
 
 ```text
-Browser (HTML/CSS/JS, no build step)
-                │  JSON over 127.0.0.1
+Navegador (HTML/CSS/JS, sin compilación)
+                │  JSON por 127.0.0.1
                 ▼
-ThreadingHTTPServer  →  Application router  →  POSService
-                                                  │
-                                                  ▼
-                                      SQLite file + WAL
+ThreadingHTTPServer  →  Application  →  POSService
+                                          │
+                    ┌─────────────────────┼────────────────────┐
+                    ▼                     ▼                    ▼
+              SQLite + WAL         payments.py            fiscal.py
+                                   rieles y gateway      borrador PAC
 ```
 
-| Path | Responsibility |
+| Ruta | Responsabilidad |
 | --- | --- |
-| `app.py`, `puntolibre/cli.py`, `puntolibre/__main__.py` | `serve`, `demo`, `init-db`, `backup` commands |
-| `puntolibre/db.py` | schema creation, connections, explicit write transactions, SQLite online backup |
-| `puntolibre/errors.py` | expected domain errors with stable `code` and HTTP status |
-| `puntolibre/migration.py` | CSV parsing/validation, localized decimals, alias headers, export formatting |
-| `puntolibre/service.py` | all business rules: products, stock ledger, sales, money, reports, settings |
-| `puntolibre/server.py` | routing, JSON handling, static files, host/origin checks, security headers |
-| `web/index.html` | semantic structure for five views and six dialogs |
-| `web/styles.css` | responsive visual system, print receipt at 80 mm, no remote assets |
-| `web/app.js` | local state, API calls, rendering with DOM nodes/textContent, browser events |
-| `tests/test_service.py` | business, CSV, reporting, rounding and backup tests |
-| `tests/test_server.py` | real threaded HTTP server tests against a workspace temp database |
+| `app.py`, `puntolibre/cli.py` | `serve`, `demo`, `init-db`, `backup`, `fiscal-check` |
+| `puntolibre/db.py` | esquema v2, migración desde v1, transacciones y respaldo SQLite |
+| `puntolibre/payments.py` | rieles panameños, gateway de captura manual, verificación HMAC de IPN Yappy |
+| `puntolibre/fiscal.py` | preparación DGI/PAC, ITBMS, reparto de descuentos, borrador JSON |
+| `puntolibre/migration.py` | CSV, importes localizados, alias de columnas y exportación |
+| `puntolibre/service.py` | reglas de productos, existencias, ventas, reportes y ajustes |
+| `puntolibre/server.py` | rutas, JSON, archivos estáticos, validaciones de Host/Origin y cabeceras |
+| `web/index.html`, `styles.css`, `app.js` | interfaz española adaptable; impresión de 80 mm |
+| `tests/test_service.py`, `test_server.py`, `test_panama.py` | 50 pruebas unitarias y HTTP |
+| `tests/dom_smoke.mjs` | prueba opcional de la interfaz real en jsdom |
 
-## Data model
+## Modelo de datos v2
 
-All money is stored as **integer cents**; quantities and stock are integers. There is no floating-point arithmetic in the persistence layer.
+Todo el dinero se guarda en **centavos enteros**; las cantidades son enteras.
 
 ```text
 categories 1 ──< products 1 ──< inventory_movements
                         │
                         └──< sale_items >── sales
-settings (key/value)
+settings (clave/valor)
 ```
 
-- `products.sku` is unique with `NOCASE`; `name`, price, cost, minimum, category and active flag are mutable. Stock is not accepted by the product update path.
-- `products.stock` is a cached current balance. `inventory_movements` is the append-only explanation for every change: `initial`, `sale`, `sale_void`, `restock`, `adjustment`, `loss`, `return`, `other`, or `import`.
-- `sales` stores totals plus payment, received and change. `sale_items` snapshots SKU, name, unit price and unit cost so a later rename or price change cannot rewrite history.
-- A sale is wholly completed or wholly rejected. In one `BEGIN IMMEDIATE` transaction the service validates every line, claims the next sale id/folio, inserts the sale and items, decrements stock and appends sale movements. Any exception rolls everything back.
-- A void is one transaction: status becomes `voided`, with time and reason; each line adds stock back and writes one `sale_void` movement. A second void raises `sale_already_voided` before touching stock.
-- `allow_negative_stock` affects only sales. Manual count adjustments always reject a result below zero. The public adjustment input is an absolute `target_stock`; its delta is computed inside the `BEGIN IMMEDIATE` transaction, so a stale cached count in another browser tab cannot turn a physical recount into the wrong final balance. The older `delta` input remains supported for API callers.
-- The folio is `V-` plus a zero-padded sale id. Sales are never deleted, so ids and folios do not get reused.
-- Reports count only `status = 'completed'` sales. Gross profit is the sum of `(unit price − unit cost) × quantity` minus ticket discount. This is a management estimate, not an accounting result. For top products, each ticket discount is allocated across its lines by largest remainder (integer cents), so their reported net revenue adds up exactly to net sales revenue. Average ticket is rounded half up with integer arithmetic.
+- `products.sku` es único sin distinguir mayúsculas. El producto incluye `tax_code` (`00` exento, `01` ITBMS 7%, `02` 10%, `03` 15%), precio, costo, mínimo y estado activo.
+- `products.stock` es el saldo actual; `inventory_movements` explica cada cambio (`initial`, `sale`, `sale_void`, `restock`, `adjustment`, `loss`, `return`, `other`, `import`).
+- `sales` conserva totales, forma de pago, referencia, estado y cancelación. `sale_items` congela SKU, nombre, precio, costo y código de ITBMS al momento de la venta.
+- Para compatibilidad con bases 0.1, la columna histórica `sales.payment_method` mantiene la clase de liquidación (`cash`, `card`, `transfer`). El riel real se guarda en `payment_rail`: `yappy`, `clave`, `card`, `ach`, `transfer` o `cash`. La API expone en `payment_method` el riel efectivo. Una base v1 se migra con `ALTER TABLE` idempotente sin borrar ventas.
+- `sales.payment_reference` es la referencia de confirmación. Es obligatoria para todos los métodos distintos de efectivo.
+- La base usa `foreign_keys=ON`, WAL y tiempo de espera de bloqueo. Cada petición abre su propia conexión; las escrituras usan `BEGIN IMMEDIATE`.
 
-SQLite runs with `foreign_keys=ON`, WAL journaling and a busy timeout. Every HTTP request opens its own connection, so threads never share a connection. Writes use a separate connection with `BEGIN IMMEDIATE`.
+## Ventas, existencias y cancelaciones
 
-## HTTP API
+- Una venta se completa o se rechaza por completo. En una sola transacción se valida cada línea, se captura el pago, se asigna el folio `V-000001`, se insertan venta y detalles, se descuenta existencia y se agregan movimientos. Cualquier error revierte todo.
+- El gateway de pago (`PaymentCaptureGateway`) se invoca antes de insertar. `ManualPaymentGateway` registra cobros ya confirmados en efectivo, terminal, app del banco o banca en línea; no simula una API bancaria.
+- `allow_negative_stock` solo afecta ventas. Los ajustes manuales siempre rechazan un saldo negativo.
+- El ajuste manual usa `target_stock` absoluto y calcula el delta dentro de la transacción, de modo que una pestaña con un saldo viejo no corrompe el conteo. `delta` sigue aceptado por compatibilidad.
+- Una cancelación es una transacción: marca `voided` con fecha y motivo, repone cada pieza y agrega un movimiento `sale_void`. Una segunda cancelación falla antes de tocar existencias. Las canceladas quedan fuera de ingresos y ganancia.
 
-All API payloads are JSON except the CSV export. Amounts are integer cents in requests and responses; the browser is responsible for converting the displayed pesos.
+## Pagos panameños
 
-| Method and path | Purpose |
+Rieles disponibles: `cash`, `yappy`, `clave`, `card`, `ach`, `transfer`. En la interfaz se muestran como Efectivo, Yappy, Clave, Tarjeta, ACH Directo y Transferencia.
+
+1. El cajero elige el riel.
+2. Si no es efectivo, muestra la etiqueta y el texto de ayuda correspondientes y exige una referencia de 1 a 80 caracteres imprimibles.
+3. El servicio valida y guarda la referencia junto con la venta; el ticket, historial y reportes la muestran.
+4. `fiscal-draft` y `fiscal-readiness` permiten preparar la facturación usando esos datos.
+
+El código incluye `verify_yappy_ipn_hash`, que implementa la regla publicada por Banco General para el hash del aviso IPN del Botón de Pago. Es una utilidad para un futuro endpoint público; la aplicación local no recibe conexiones de Internet ni marca pagos como confirmados a partir de una notificación entrante. Para una integración viva se debe implementar un gateway que verifique en el banco la transacción y su monto antes de capturarla. Ver [PANAMA.md](PANAMA.md).
+
+## Preparación DGI/PAC
+
+`fiscal_readiness(settings)` devuelve una lista de requisitos: RUC y DV, tipo de contribuyente, razón social, dirección, teléfono, correo, sucursal, punto de facturación, código y nombres de ubicación DGI, ambiente, proveedor y endpoint del PAC, y confirmación de certificado/credenciales configurados fuera de la aplicación. No valida el RUC contra la DGI ni verifica un certificado.
+
+`build_fiscal_draft(sale, settings)` produce `puntolibre.panama-dgi-draft/v1`:
+
+- cabecera con folio interno, fecha, ambiente, sucursal, punto de facturación y datos del emisor;
+- receptor genérico `02` Consumidor final;
+- cada línea con cantidad, código ITBMS, base antes de impuesto, ITBMS, total y SKU;
+- descuento del ticket repartido por líneas con el método de mayor resto en centavos;
+- base e ITBMS calculados desde el precio de venta con ITBMS incluido: `base = redondear(total / (1 + tasa))`, `ITBMS = total − base`;
+- pago, referencia, datos del PAC y faltantes de preparación;
+- `official_document: false`, `number: null`, `cufe: null` y un aviso explícito.
+
+**No es una Factura Electrónica oficial.** No genera el XML del esquema DGI, no produce CUFE, no firma con certificado, no asigna numeración fiscal, no llama servicios web y no implementa anulación, eventos, contingencia ni notas. Es la entrada estable para un adaptador PAC que hará esas tareas con los esquemas y credenciales que entregue el proveedor.
+
+## API HTTP
+
+Todos los cuerpos son JSON salvo la exportación CSV. Los importes van en centavos.
+
+| Método y ruta | Uso |
 | --- | --- |
-| `GET /api/health`, `GET /api/bootstrap` | liveness; settings + categories for initial render |
-| `GET /api/settings`, `PUT /api/settings` | read/update allow-listed business and receipt settings |
-| `GET /api/categories`, `POST /api/categories` | list with active counts; create category |
-| `GET /api/products` | all active products by default; `include_inactive=1`, `low_stock=1`, `q`, `category_id` filters |
-| `POST /api/products`, `GET /api/products/{id}`, `PUT /api/products/{id}` | create, read, update without stock |
-| `POST /api/products/{id}/stock` | set an absolute `target_stock` (or legacy `delta`) with `reason` and optional `note`; writes one audited movement |
-| `POST /api/products/import` | atomic CSV import from `{ "csv": "..." }` |
-| `GET /api/products/export.csv` | UTF-8 BOM CSV with archived products |
-| `POST /api/sales` | atomic sale with items, discount, payment method, cash received |
-| `GET /api/sales` | newest 500 sales; optional `from`, `to`, `status` local-date filters |
-| `GET /api/sales/{id}`, `POST /api/sales/{id}/void` | full snapshot; void with reason |
-| `GET /api/reports/summary` | sales/ticket/profit totals, payment split, top products, voided count, low-stock count |
-| `POST /api/backups` | consistent SQLite backup to the `backups/` sibling directory |
+| `GET /api/health`, `/api/bootstrap` | estado y carga inicial de ajustes/categorías |
+| `GET/PUT /api/settings` | ajustes del negocio y perfil fiscal Panamá |
+| `GET/POST /api/categories` | categorías |
+| `GET/POST /api/products`, `GET/PUT /api/products/{id}` | productos, incluido `tax_code`, sin modificar existencia |
+| `POST /api/products/{id}/stock` | ajuste absoluto `target_stock` o `delta`, con motivo/nota |
+| `POST /api/products/import`, `GET /api/products/export.csv` | CSV atómico con columna `itbms` |
+| `POST /api/sales`, `GET /api/sales`, `GET /api/sales/{id}` | venta, historial y detalle |
+| `POST /api/sales/{id}/void` | cancelación con reposición |
+| `GET /api/reports/summary` | ventas, ganancia estimada, pagos y productos |
+| `GET /api/fiscal/readiness` | lista de verificación DGI/PAC |
+| `GET /api/sales/{id}/fiscal-draft` | borrador JSON para adaptador PAC |
+| `POST /api/backups` | respaldo consistente en `backups/` |
 
-Errors have a stable envelope:
+Errores esperados: 400 por entrada inválida, 403 por Host/Origin, 404 por recurso inexistente, 405 con `Allow`, 409 por conflicto de SKU/stock/venta ya cancelada, 413 por cuerpo grande, 422 con detalle de línea CSV y 500 genérico sin traza.
 
-```json
-{"error":{"code":"insufficient_stock","message":"Existencia insuficiente para: …","details":{"items":[]}}}
-```
+Los límites son 12 MiB para la petición HTTP y 5 MiB para el CSV decodificado, con hasta 20,000 filas. Las rutas estáticas se resuelven dentro de `web/`; solo se aceptan GET/HEAD. Las escrituras exigen JSON y rechazan `Sec-Fetch-Site: cross-site` u `Origin` externo. No se emite CORS. Los valores SQL están parametrizados. La interfaz crea nodos y usa `textContent`; no concatena nombres en HTML.
 
-Expected statuses are 400 for invalid input, 403 for host/origin rejection, 404 for missing resources, 405 with an `Allow` header for a known route with an unsupported method, 409 for duplicate SKU, inactive product, insufficient stock or repeated void, 413 for an oversized request/CSV, 422 for CSV validation errors with line details, and a generic 500 without leaking stacks.
+## CSV
 
-## Input and output safety
+Encabezados canónicos: `sku,nombre,categoria,itbms,precio,costo,existencia,minimo`. Obligatorios: SKU/código, nombre/descripción y precio. Se aceptan alias y `itbms` como `00/01/02/03`, `0%/7%/10%/15%` o `exento`. Montos usan `Decimal` y redondeo mitad arriba. Existencia y mínimo son enteros: `1,000` se acepta; `1,5` se rechaza. Cuentas con descuento, UTF-8/BOM, separadores coma/punto y coma/tab son probados.
 
-- Static paths are unquoted, resolved under `web/`, and rejected if they escape that directory. Only GET/HEAD are accepted for static content.
-- `Host` is limited to loopback names. Mutating API calls require JSON content type and are rejected for cross-site `Sec-Fetch-Site` or foreign `Origin`.
-- No CORS headers are emitted, so a foreign browser origin cannot read replies.
-- The HTTP request ceiling is 12 MiB to leave room for JSON escaping, while the decoded CSV itself is capped at 5 MiB and 20,000 rows. For an oversized body, the handler drains a bounded amount before returning the JSON 413; very large uploads also receive `Connection: close`, preventing HTTP/1.1 framing from being desynchronized.
-- SQL values are always bound parameters. User-supplied `%` and `_` in searches are escaped so they match literally.
-- CSV amounts use `Decimal` and round half up to cents. Validation collects row number and reason; import writes nothing unless every row passes.
-- The UI builds nodes with `document.createElement`, assigns user strings to `textContent`, and never concatenates product/category names into HTML. The DOM smoke test uses an HTML payload as a product name to verify it is displayed as text.
-- Receipt printing is local `window.print()` with a dedicated print-only DOM tree; it makes no network request.
-- The only outbound behavior is none. The browser calls only its own loopback origin.
+Para un SKU existente se actualizan nombre, precio, costo, categoría e ITBMS si vienen; el mínimo y la existencia se actualizan solo si esas columnas están presentes. Una categoría presente pero vacía quita la categoría; una columna ausente conserva la anterior. Los SKU repetidos dentro del mismo archivo actualizan el mismo producto en orden con un libro de existencias consistente.
 
-## CSV contract
+## Verificación realizada
 
-Canonical headers: `sku,nombre,categoria,precio,costo,existencia,minimo`. Required: SKU (or code), name (or description), price. Accepted aliases are declared in `HEADER_ALIASES` in `puntolibre/migration.py`. BOM, CRLF, comma/semicolon/tab delimiters, quoted fields, `$`, `MXN`, and decimal comma for money are handled. Stock/minimum are integers: valid thousands grouping such as `1,000` is accepted, but `1,5` is rejected rather than silently read as 15. Malformed or out-of-range amounts and oversized CSV fields become row-level validation errors (422 through HTTP), not 500s.
-
-For an existing SKU, name/price/cost/category are updated; a present but blank `categoria` clears the category, while an absent category column leaves it unchanged. Minimum is updated only if the column has a value; stock is set to the CSV value and the difference becomes an audited `import` movement. Duplicate SKUs inside one file update the same product in file order with a consistent ledger. Existing archived state is not changed by import. New rows use the configured default minimum when the column is absent.
-
-## Verification performed
-
-The following commands were run from the project directory with Python 3.15.4 and Node 24.22.3:
+Ejecutado desde la carpeta del proyecto con Python 3.15.4 y Node 24.22.3:
 
 ```powershell
 python -m compileall -q puntolibre tests app.py
 node --check web\app.js
+node --check tests\dom_smoke.mjs
 python -m unittest discover -s tests -v
+npm run test:dom
 ```
 
-Observed result at delivery: **38 tests pass**, including:
+Resultado observado: **50 pruebas Python pasan**:
 
-- product creation, case-insensitive duplicate SKU, validation, archive/reactivate;
-- initial stock movement and manual audit movements; negative-stock guard; absolute target stock resistant to stale cached counts; mixed target/delta rejection;
-- cash sale with discount and change; card/transfer exact totals; duplicate-line merging;
-- atomic rollback on insufficient stock, underpayment, archived product or invalid discount;
-- negative sales setting; void restoring stock once and excluding revenue/profit from reports;
-- history date/status filters; top product net revenue reconciliation after discount allocation; half-up average ticket rounding; payment totals;
-- CSV aliases/BOM/semicolon/decimal comma for money, idempotent upsert, duplicate SKUs updating in file order, blank-category clearing versus absent-column preservation, rejected fractional integers, extreme amounts/oversized fields as validation errors, atomic errors with row numbers, export BOM/columns;
-- settings round trip/validation; consistent backup copy; idempotent demo seed; wildcard literal search;
-- a real HTTP server covering static assets, CSP/nosniff, traversal rejection, Host/Origin/Sec-Fetch-Site checks, content-type enforcement, 405/`Allow`, drained 413 bodies, separate CSV limit, error mapping, import/export, backup, low-stock filter and complete product→sale→void workflow.
+- productos, SKU duplicado, validación, archivo, existencia inicial y movimientos;
+- ITBMS por producto, alias y rechazo de códigos inválidos;
+- venta en efectivo con descuento y cambio; tarjeta/transferencia con referencia; Yappy y Clave separados en reportes; referencias obligatorias y límites; hash IPN Yappy según la regla publicada;
+- carrito duplicado, stock insuficiente, pago insuficiente, producto archivado y descuento inválido con reversión completa;
+- cancelación una sola vez, reposición y exclusión de reportes;
+- privacidad de ventas, reportes por pago, ingreso neto por producto y redondeo mitad arriba;
+- borrador fiscal con ITBMS mixto, descuento asignado por línea, totales que cuadran y aviso de no ser documento oficial; venta cancelada sin borrador;
+- lista de preparación DGI, endpoint inválido, CSV de ITBMS y migración v1→v2 sin perder ventas;
+- respaldo íntegro, semilla demo idempotente y búsqueda literal de `%`/`_`;
+- servidor HTTP real con CSP, `nosniff`, bloqueo de traversal, Host/Origin/Sec-Fetch-Site, Content-Type, 405/Allow, 413 drenado, límite CSV separado, importación/exportación, respaldo y flujo producto→venta→cancelación.
 
-The tests create short-lived databases under ignored `.test-work/` rather than the OS temp directory, because this Windows sandbox's Python-tempfile ACL prevented SQLite from creating WAL files; that is a test-environment detail, not an application workaround. The test directories are cleaned up afterwards.
+Prueba de interfaz: `tests/dom_smoke.mjs` carga el HTML/JS reales desde un servidor demo en `jsdom` y completó con éxito: catálogo inicial; venta en efectivo con descuento/cambio; ticket e impresión simulada; historial y cancelación; **venta Yappy con referencia obligatoria y vista del borrador fiscal**; reportes; producto con carga HTML maliciosa mostrada como texto; ajuste de existencia; importación CSV con alias; guardado de ajustes; actualización de la preparación DGI; respaldo. `jsdom` no implementa `showModal()` ni `Blob.text()`, así que la prueba aporta equivalentes mínimos; no evalúa diseño CSS.
 
-An optional UI smoke test (`tests/dom_smoke.mjs`, `npm run test:dom` after `npm install`) loads the real HTML and JavaScript from a fresh demo server into `jsdom`. It exercised this sequence successfully at delivery: initial 12-product render; cash sale of two units with a $1.50 discount and change from $100; print DOM generation (stubbed print dialog); History detail and void; card sale; Reports revenue/profit/ticket/payment assertions; creation of a product whose name contains an `img onerror` payload with no script execution; manual stock adjustment; semicolon-delimited aliased CSV import; settings save; and backup creation. `jsdom` lacks native modal methods and `Blob.text()`, so the test supplies minimal equivalents; those shims are test-environment support, not part of the application.
+**No se completó una pasada de navegador real con capturas.** El Chrome headless no pudo iniciarse dentro del sandbox de shell (canales Windows/Mojo denegados) y el acceso CUA al navegador de escritorio expiró sin aprobación. Por eso no se afirma haber verificado visualmente breakpoints, impresión física, diálogos nativos ni accesibilidad con lector de pantalla. Antes de producción conviene abrir la aplicación en Chrome/Edge/Firefox real y revisar escritorio y móvil.
 
-Headless Chrome was also attempted, but could not start inside this shell sandbox (Windows named-pipe/Mojo access denied). Desktop CUA access to the running browser timed out without user approval and was not retried. Therefore **no real-browser rendering, CSS layout, responsive breakpoint or native modal accessibility test was completed**. The JavaScript syntax check, HTTP integration suite and DOM-level smoke run are the automated evidence; visual inspection in a real browser remains a sensible first step for the operator.
+## Próximos pasos para producción
 
-## Known limitations and next work
-
-Priority extensions for a production grocery deployment would be: user roles and cashier sign-in; CFDI 4.0/PAC integration and immutable invoice records; cash shift open/close/counts; customer accounts and credit payments; suppliers, purchase receipts and weighted products; partial returns and refunds; multi-register access via a proper authenticated server; automated browser E2E tests and accessibility audit; packaged Windows launcher and code signing for the open-source application; and a documented, independently tested CSV exporter for the legacy system.
+1. Contratar PAC y obtener XSD/versionado, endpoints de prueba, certificado, credenciales y manual de integración.
+2. Implementar adaptador PAC: XML oficial, CUFE/DV, firma XMLDSig, recepción `feRecepFE`, persistencia de respuesta, contingencia, eventos y anulación.
+3. Solicitar Yappy en Caja a Banco General o integrar un adquirente para e-Clave/ACH y reemplazar la captura manual por un gateway verificado.
+4. Añadir usuarios/roles, turnos, clientes con RUC/crédito, proveedores, devoluciones parciales, báscula/venta a granel, múltiples cajas y auditoría de accesos.
+5. Pruebas en navegador real, accesibilidad, empaquetado Windows firmado y revisión contable/fiscal independiente.

@@ -4,10 +4,10 @@ Gracias por ayudar. El proyecto busca ser pequeño, auditable y fácil de ejecut
 
 ## Reglas de procedencia
 
-1. No envíes código, recursos, logotipos, plantillas, formatos de ticket, textos extensos, bases de datos ni binarios extraídos de Eleventa, AbarrotesPDV, Bambu Code o cualquier otro producto propietario.
-2. Las contribuciones deben ser trabajo original o material con una licencia compatible con MIT, indicando su origen.
+1. Las contribuciones deben ser trabajo original o material con una licencia compatible con MIT, indicando su origen.
+2. Los módulos, recursos o marcas de Eleventa, AbarrotesPDV, Bambu Code u otro proveedor solo se aceptan si quien contribuye documenta autorización suficiente para ese uso. Deben conservar sus avisos, identificar su licencia y no presentarse como cubiertos automáticamente por MIT.
 3. No agregues mecanismos para eludir licencias, protecciones ni restricciones de otros programas.
-4. Al enviar una contribución aceptas que se publique bajo la [licencia MIT](LICENSE).
+4. Al enviar una contribución original aceptas que se publique bajo la [licencia MIT](LICENSE). El material de terceros conserva los términos que le correspondan.
 
 ## Desarrollo
 

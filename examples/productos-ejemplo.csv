@@ -1,5 +1,5 @@
-codigo,descripcion,departamento,pventa,pcosto,dinventario,dinvminimo
-7501234500012,Arroz súper 1 kg,Abarrotes,28.50,22.00,20,6
-7501234500029,Frijol negro 1 kg,Abarrotes,32.00,24.50,14,5
-7501234500036,Agua natural 1.5 L,Bebidas,18.00,12.50,30,10
-7501234500043,Leche entera 1 L,Lácteos,27.50,23.10,12,4
+codigo,descripcion,departamento,itbms,pventa,pcosto,dinventario,dinvminimo
+7501234500012,Arroz súper 1 kg,Abarrotes,00,28.50,22.00,20,6
+7501234500029,Frijol negro 1 kg,Abarrotes,00,32.00,24.50,14,5
+7501234500036,Agua natural 1.5 L,Bebidas,01,18.00,12.50,30,10
+7501234500043,Leche entera 1 L,Lácteos,00,27.50,23.10,12,4

@@ -57,7 +57,7 @@
         </div>
         <footer class="sidebar-footer">
           <span>Software libre</span>
-          <span>v0.1.0</span>
+          <span>v0.2.0</span>
         </footer>
       </aside>
 
@@ -144,7 +144,10 @@
                     <legend>Forma de pago</legend>
                     <div class="payment-options" id="payment-options">
                       <button type="button" class="payment-option is-selected" data-payment="cash" aria-pressed="true">Efectivo</button>
+                      <button type="button" class="payment-option" data-payment="yappy" aria-pressed="false">Yappy</button>
+                      <button type="button" class="payment-option" data-payment="clave" aria-pressed="false">Clave</button>
                       <button type="button" class="payment-option" data-payment="card" aria-pressed="false">Tarjeta</button>
+                      <button type="button" class="payment-option" data-payment="ach" aria-pressed="false">ACH Directo</button>
                       <button type="button" class="payment-option" data-payment="transfer" aria-pressed="false">Transfer.</button>
                     </div>
                   </fieldset>
@@ -159,6 +162,12 @@
                       <span>Cambio</span>
                       <strong id="cash-change">$0.00</strong>
                     </div>
+                  </div>
+
+                  <div id="electronic-payment-panel" class="cash-panel electronic-panel" hidden>
+                    <label for="payment-reference" id="payment-reference-label">Referencia de pago</label>
+                    <input id="payment-reference" class="payment-reference-input" type="text" maxlength="80" autocomplete="off" placeholder="Código de confirmación" aria-describedby="payment-reference-hint">
+                    <p id="payment-reference-hint" class="payment-hint">Confirma el cobro en el sistema del banco o terminal y registra aquí su referencia.</p>
                   </div>
 
                   <button class="btn btn-primary btn-checkout" id="checkout-button" type="button" disabled>
@@ -200,6 +209,7 @@
                       <th>Código</th>
                       <th>Producto</th>
                       <th>Categoría</th>
+                      <th>ITBMS</th>
                       <th class="num">Precio</th>
                       <th class="num">Costo</th>
                       <th class="num">Existencia</th>
@@ -349,8 +359,11 @@
                   <label class="field">Teléfono
                     <input id="setting-store-phone" type="text" maxlength="40">
                   </label>
-                  <label class="field">RFC / identificador fiscal
-                    <input id="setting-store-tax-id" type="text" maxlength="30">
+                  <label class="field">RUC del emisor (sin DV)
+                    <input id="setting-store-tax-id" type="text" maxlength="20" autocomplete="off">
+                  </label>
+                  <label class="field">Dígito verificador (DV)
+                    <input id="setting-ruc-dv" type="text" maxlength="2" autocomplete="off">
                   </label>
                   <label class="field field-wide">Mensaje al pie del ticket
                     <input id="setting-receipt-footer" type="text" maxlength="180">
@@ -361,6 +374,53 @@
                   <label class="field">Stock bajo predeterminado
                     <input id="setting-low-stock" type="number" min="0" step="1" required>
                   </label>
+                  <div class="form-section-heading field-wide">
+                    <p class="eyebrow">Facturación Panamá</p>
+                    <h3>Perfil fiscal DGI</h3>
+                    <p class="muted small">Estos datos preparan un borrador para tu Proveedor de Autorización Calificado (PAC). Punto Libre todavía no firma XML ni envía facturas a la DGI.</p>
+                  </div>
+                  <label class="field field-wide">Razón social legal
+                    <input id="setting-legal-name" type="text" maxlength="200" autocomplete="off">
+                  </label>
+                  <label class="field">Correo fiscal
+                    <input id="setting-fiscal-email" type="email" maxlength="120" autocomplete="off">
+                  </label>
+                  <label class="field">Tipo de contribuyente
+                    <select id="setting-taxpayer-type">
+                      <option value="2">Persona jurídica</option>
+                      <option value="1">Persona natural</option>
+                    </select>
+                  </label>
+                  <label class="field">Ambiente DGI
+                    <select id="setting-dgi-environment">
+                      <option value="test">Pruebas / homologación</option>
+                      <option value="production">Producción</option>
+                    </select>
+                  </label>
+                  <label class="field">Código de sucursal
+                    <input id="setting-dgi-branch" type="text" maxlength="4" placeholder="0000">
+                  </label>
+                  <label class="field">Punto de facturación
+                    <input id="setting-dgi-point" type="text" maxlength="3" placeholder="001">
+                  </label>
+                  <label class="field">Código de ubicación DGI
+                    <input id="setting-dgi-location-code" type="text" maxlength="8" placeholder="8 dígitos">
+                  </label>
+                  <label class="field">Provincia
+                    <input id="setting-dgi-province" type="text" maxlength="50">
+                  </label>
+                  <label class="field">Distrito
+                    <input id="setting-dgi-district" type="text" maxlength="50">
+                  </label>
+                  <label class="field">Corregimiento
+                    <input id="setting-dgi-corregimiento" type="text" maxlength="50">
+                  </label>
+                  <label class="field">Proveedor PAC
+                    <input id="setting-dgi-pac-provider" type="text" maxlength="80" autocomplete="off">
+                  </label>
+                  <label class="field field-wide">Endpoint del PAC
+                    <input id="setting-dgi-pac-endpoint" type="url" maxlength="300" placeholder="https://…" autocomplete="off">
+                  </label>
                 </div>
                 <label class="switch-row">
                   <input id="setting-negative-stock" type="checkbox">
@@ -369,12 +429,30 @@
                     <small>Úsalo solo si vendes antes de registrar la mercancía. Los ajustes manuales siempre evitan negativos.</small>
                   </span>
                 </label>
+                <label class="switch-row">
+                  <input id="setting-dgi-cert-ready" type="checkbox">
+                  <span>
+                    <strong>Certificado digital y credenciales del PAC listos</strong>
+                    <small>Márcalo solo cuando existan un certificado válido y credenciales configuradas fuera de Punto Libre. Esta aplicación aún no los solicita ni los almacena.</small>
+                  </span>
+                </label>
                 <div class="form-actions">
                   <button type="submit" class="btn btn-primary">Guardar ajustes</button>
                 </div>
               </form>
 
               <div class="settings-side">
+                <section class="data-card side-card" id="fiscal-card">
+                  <div class="card-heading">
+                    <div>
+                      <p class="eyebrow">DGI / Panamá</p>
+                      <h2>Preparación fiscal</h2>
+                    </div>
+                  </div>
+                  <p>Lista de datos mínimos para entregar un borrador a un adaptador PAC. No verifica el RUC ni autoriza facturas.</p>
+                  <div id="fiscal-readiness" class="fiscal-checks" aria-live="polite"><p class="muted small">Guarda tus datos y actualiza el estado.</p></div>
+                  <button type="button" class="btn btn-secondary" id="refresh-fiscal">Actualizar estado fiscal</button>
+                </section>
                 <section class="data-card side-card">
                   <div class="card-heading">
                     <div>
@@ -429,6 +507,14 @@
           </label>
           <label class="field">Costo
             <span class="money-field"><span>$</span><input id="product-cost" type="number" inputmode="decimal" min="0" step="0.01" value="0"></span>
+          </label>
+          <label class="field">Tratamiento de ITBMS
+            <select id="product-tax-code">
+              <option value="01">ITBMS 7% (general)</option>
+              <option value="00">Exento 0%</option>
+              <option value="02">ITBMS 10%</option>
+              <option value="03">ITBMS 15%</option>
+            </select>
           </label>
           <label class="field" id="product-stock-field">Existencia inicial
             <input id="product-stock" type="number" inputmode="numeric" min="0" step="1" value="0">
@@ -512,8 +598,8 @@
         </label>
         <details class="help-details">
           <summary>Columnas que reconoce el importador</summary>
-          <p><code>sku</code> (o <code>codigo</code>), <code>nombre</code> (o <code>descripcion</code>), <code>categoria</code>, <code>precio</code> (o <code>pventa</code>), <code>costo</code>, <code>existencia</code>, <code>minimo</code>.</p>
-          <p>Ejemplo: <code>sku,nombre,categoria,precio,costo,existencia,minimo</code></p>
+          <p><code>sku</code> (o <code>codigo</code>), <code>nombre</code> (o <code>descripcion</code>), <code>categoria</code>, <code>itbms</code> (<code>00</code> exento, <code>01</code> 7%, <code>02</code> 10%, <code>03</code> 15%), <code>precio</code> (o <code>pventa</code>), <code>costo</code>, <code>existencia</code>, <code>minimo</code>.</p>
+          <p>Ejemplo: <code>sku,nombre,categoria,itbms,precio,costo,existencia,minimo</code></p>
         </details>
         <div class="form-error import-errors" id="import-errors" role="alert" hidden></div>
         <div class="form-success" id="import-success" role="status" hidden></div>
@@ -550,7 +636,30 @@
         <div class="form-error" id="sale-error" role="alert" hidden></div>
         <div class="modal-actions">
           <button type="button" class="btn btn-secondary" data-close>Cerrar</button>
+          <button type="button" class="btn btn-secondary" id="fiscal-draft-button" hidden>Ver borrador DGI</button>
           <button type="button" class="btn btn-primary" id="print-sale-button">Imprimir ticket</button>
+        </div>
+      </div>
+    </dialog>
+
+    <!-- BORRADOR FISCAL -->
+    <dialog class="modal modal-wide" id="fiscal-dialog" aria-labelledby="fiscal-dialog-title">
+      <div class="modal-card">
+        <div class="modal-header">
+          <div>
+            <p class="eyebrow">Panamá · Integración fiscal</p>
+            <h2 id="fiscal-dialog-title">Borrador para el PAC</h2>
+          </div>
+          <button type="button" class="icon-button" data-close aria-label="Cerrar">×</button>
+        </div>
+        <div class="form-note fiscal-warning">
+          <strong>No es una factura electrónica.</strong> Es un borrador JSON interno, sin firma digital ni envío a la DGI. El PAC debe generar, numerar, firmar y autorizar el documento conforme al esquema vigente.
+        </div>
+        <div id="fiscal-draft-status" class="fiscal-draft-status"></div>
+        <pre id="fiscal-draft-output" class="fiscal-json" tabindex="0"></pre>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-secondary" data-close>Cerrar</button>
+          <button type="button" class="btn btn-primary" id="download-fiscal-draft">Descargar JSON</button>
         </div>
       </div>
     </dialog>

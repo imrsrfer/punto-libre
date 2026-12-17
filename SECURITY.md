@@ -22,6 +22,12 @@ Las protecciones incluidas son defensa en profundidad para el navegador local:
 
 El servidor no usa TLS porque no sale de la interfaz de loopback. No agregues autenticación básica ni lo publiques como si fuera un servicio de Internet.
 
+## Pagos y datos fiscales
+
+Las referencias de confirmación de Yappy, Clave, ACH, tarjeta o transferencia se guardan en la base local y aparecen en tickets e historial. Trátalas como datos financieros del negocio. Punto Libre no almacena contraseñas bancarias, llaves privadas de Yappy ni credenciales del PAC. Si en el futuro se agrega un gateway vivo, sus secretos deben vivir en un almacén del sistema operativo o variables de entorno fuera del repositorio y de la base de datos; el endpoint público de notificaciones no debe reutilizar este servidor local sin autenticación.
+
+El borrador fiscal contiene RUC, correo y datos de ventas. No lo publiques como ejemplo con datos reales. La lista de preparación DGI no valida identidades, certificados ni obligaciones fiscales; no sustituye la revisión humana ni la homologación con un PAC.
+
 ## Respaldos
 
 La API de respaldo de SQLite produce una copia consistente. Los respaldos contienen toda la información del negocio, incluido el costo y el margen, y **no están cifrados**. Protégelos con los permisos de la cuenta de Windows y copia algunos a un medio separado. Verifica periódicamente que un respaldo se pueda abrir.

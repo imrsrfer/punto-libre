@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import webbrowser
 from pathlib import Path
@@ -37,6 +38,10 @@ def build_parser() -> argparse.ArgumentParser:
     backup = sub.add_parser("backup", help="Crea una copia de seguridad consistente.")
     backup.add_argument("--db", default=str(DEFAULT_DB))
     backup.add_argument("--out", help="Archivo de salida (opcional).")
+    fiscal = sub.add_parser(
+        "fiscal-check", help="Revisa la configuración fiscal de Panamá para un adaptador PAC."
+    )
+    fiscal.add_argument("--db", default=str(DEFAULT_DB))
     return parser
 
 
@@ -53,6 +58,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "backup":
         print(service.backup(args.out))
+        return 0
+    if args.command == "fiscal-check":
+        print(json.dumps(service.get_fiscal_readiness(), ensure_ascii=False, indent=2))
         return 0
     if args.command == "serve":
         server = make_server(service, DEFAULT_WEB, port=args.port)

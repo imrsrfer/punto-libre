@@ -20,6 +20,7 @@ const state = {
   submittingSale: false,
   historySales: [],
   report: null,
+  currentFiscalDraft: null,
 };
 
 const VIEW_META = {
@@ -30,8 +31,44 @@ const VIEW_META = {
   settings: { title: "Ajustes", eyebrow: "Configuración local" },
 };
 
-const PAYMENT_LABELS = { cash: "Efectivo", card: "Tarjeta", transfer: "Transferencia" };
-const PAYMENT_ORDER = ["cash", "card", "transfer"];
+const LOCALE = "es-PA";
+const PAYMENT_LABELS = {
+  cash: "Efectivo",
+  yappy: "Yappy",
+  clave: "Clave",
+  card: "Tarjeta",
+  ach: "ACH Directo",
+  transfer: "Transferencia",
+};
+const PAYMENT_ORDER = ["cash", "yappy", "clave", "card", "ach", "transfer"];
+const TAX_LABELS = { "00": "Exento", "01": "7%", "02": "10%", "03": "15%" };
+const PAYMENT_REFERENCE_HINTS = {
+  card: {
+    label: "Código de aprobación o referencia de tarjeta",
+    placeholder: "Ej. 123456",
+    hint: "Cobra en la terminal y registra el código de aprobación del voucher.",
+  },
+  clave: {
+    label: "Referencia o autorización de Clave",
+    placeholder: "Ej. AUTH-123456",
+    hint: "Clave es la red de débito panameña. Cobra en tu terminal o adquirente y registra la autorización.",
+  },
+  yappy: {
+    label: "Número de confirmación de Yappy",
+    placeholder: "Ej. 87654321",
+    hint: "Recibe el pago en la app de Yappy del comercio y registra la referencia antes de cerrar el ticket.",
+  },
+  ach: {
+    label: "Referencia ACH Directo",
+    placeholder: "Ej. 202612170001",
+    hint: "Confirma la transferencia en tu banca en línea y registra el número de referencia u operación.",
+  },
+  transfer: {
+    label: "Referencia de transferencia",
+    placeholder: "Ej. 987654321",
+    hint: "Verifica el abono en tu cuenta y registra la referencia de la transferencia.",
+  },
+};
 
 function h(tag, attrs = {}, ...children) {
   const node = document.createElement(tag);
@@ -106,7 +143,7 @@ async function api(path, options = {}) {
 }
 
 // ---------------------------------------------------------------- formatting
-const amountFormatter = new Intl.NumberFormat("es-MX", {
+const amountFormatter = new Intl.NumberFormat(LOCALE, {
   minimumFractionDigits: 2,
   maximumFractionDigits: 2,
 });
@@ -122,7 +159,7 @@ function money(cents, withSymbol = true) {
 function parseAmount(value) {
   const raw = String(value ?? "").trim().replace(/\s/g, "");
   if (raw === "") return null;
-  let cleaned = raw.replace(/\$/g, "").replace(/^MXN/i, "");
+  let cleaned = raw.replace(/\$/g, "").replace(/^(MXN|USD|PAB|B\/\.)/i, "");
   if (cleaned.includes(",")) {
     cleaned = cleaned.includes(".") ? cleaned.replace(/,/g, "") : cleaned.replace(",", ".");
   }
@@ -165,7 +202,7 @@ function addDays(dateString, days) {
 function formatDateTime(iso) {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso || "";
-  return date.toLocaleString("es-MX", {
+  return date.toLocaleString(LOCALE, {
     day: "2-digit",
     month: "short",
     year: "numeric",
@@ -175,7 +212,7 @@ function formatDateTime(iso) {
 }
 
 function formatLongDate(iso) {
-  return iso.toLocaleDateString("es-MX", {
+  return iso.toLocaleDateString(LOCALE, {
     weekday: "long",
     day: "numeric",
     month: "long",
@@ -325,6 +362,7 @@ function showView(view) {
     loadReport();
   } else if (view === "settings") {
     renderSettingsForm();
+    refreshFiscalReadiness();
   }
 }
 
@@ -482,6 +520,7 @@ function clearCart() {
   state.payment = "cash";
   $("#discount-input").value = "0";
   $("#cash-received").value = "";
+  $("#payment-reference").value = "";
   renderCart();
   renderPaymentSelection();
 }
@@ -492,7 +531,19 @@ function renderPaymentSelection() {
     button.classList.toggle("is-selected", active);
     button.setAttribute("aria-pressed", active ? "true" : "false");
   });
-  $("#cash-panel").hidden = state.payment !== "cash";
+  const isCash = state.payment === "cash";
+  $("#cash-panel").hidden = !isCash;
+  $("#electronic-payment-panel").hidden = isCash;
+  if (!isCash) {
+    const copy = PAYMENT_REFERENCE_HINTS[state.payment] || {
+      label: "Referencia de pago",
+      placeholder: "Código de confirmación",
+      hint: "Confirma el cobro y registra su referencia.",
+    };
+    $("#payment-reference-label").textContent = copy.label;
+    $("#payment-reference").placeholder = copy.placeholder;
+    $("#payment-reference-hint").textContent = copy.hint;
+  }
 }
 
 function renderCart() {
@@ -635,6 +686,7 @@ async function checkout() {
   }
   const total = subtotal - state.discountCents;
   let paidCents = total;
+  let paymentReference = "";
   if (state.payment === "cash") {
     try {
       paidCents = parseAmount($("#cash-received").value);
@@ -651,6 +703,17 @@ async function checkout() {
       toast(`Faltan ${money(total - paidCents)} para cubrir el total.`, "error");
       return;
     }
+  } else {
+    paymentReference = $("#payment-reference").value.trim();
+    if (!paymentReference) {
+      toast(`Registra la referencia de confirmación de ${PAYMENT_LABELS[state.payment]}.`, "error");
+      $("#payment-reference").focus();
+      return;
+    }
+    if (paymentReference.length > 80) {
+      toast("La referencia de pago no puede exceder 80 caracteres.", "error");
+      return;
+    }
   }
   state.submittingSale = true;
   updateCartTotals();
@@ -662,6 +725,7 @@ async function checkout() {
         discount_cents: state.discountCents,
         payment_method: state.payment,
         paid_cents: state.payment === "cash" ? paidCents : undefined,
+        payment_reference: state.payment === "cash" ? undefined : paymentReference,
       },
     });
     state.cart.clear();
@@ -669,6 +733,7 @@ async function checkout() {
     state.payment = "cash";
     $("#discount-input").value = "0";
     $("#cash-received").value = "";
+    $("#payment-reference").value = "";
     state.submittingSale = false;
     renderCart();
     await loadProducts();
@@ -765,15 +830,20 @@ function renderInventory() {
           h("small", { text: product.min_stock > 0 ? `Mínimo ${product.min_stock}` : "Sin mínimo" })
         ),
         h("td", { text: product.category_name || "Sin categoría" }),
+        h("td", {}, h("span", { class: "badge is-neutral", text: TAX_LABELS[product.tax_code] || product.tax_code })),
         h("td", { class: "num", text: money(product.price_cents) }),
         h("td", { class: "num", text: money(product.cost_cents) }),
         h(
           "td",
-          { class: "num" },
+          { class: "num", "data-field": "stock" },
           h("strong", { text: String(product.stock) }),
           h("span", { class: "muted", text: product.stock <= product.min_stock ? " ↓" : "" })
         ),
-        h("td", {}, h("span", { class: `badge ${status.cls}`, text: status.label })),
+        h(
+          "td",
+          { "data-field": "status" },
+          h("span", { class: `badge ${status.cls}`, text: status.label })
+        ),
         h(
           "td",
           { class: "actions-col" },
@@ -820,6 +890,7 @@ function openNewProduct() {
   $("#product-name").value = "";
   $("#product-price").value = "";
   $("#product-cost").value = "0";
+  $("#product-tax-code").value = "01";
   $("#product-stock").value = "0";
   $("#product-min-stock").value = String(state.settings.low_stock_default);
   $("#product-active").checked = true;
@@ -842,6 +913,7 @@ function openEditProduct(productId) {
   $("#product-name").value = product.name;
   $("#product-price").value = (product.price_cents / 100).toFixed(2);
   $("#product-cost").value = (product.cost_cents / 100).toFixed(2);
+  $("#product-tax-code").value = product.tax_code || "01";
   $("#product-stock").value = String(product.stock);
   $("#product-min-stock").value = String(product.min_stock);
   $("#product-active").checked = product.active;
@@ -877,6 +949,7 @@ async function submitProductForm(event) {
       price_cents: price,
       cost_cents: cost,
       min_stock: minimum,
+      tax_code: $("#product-tax-code").value,
     };
     if (editing) {
       payload.active = $("#product-active").checked;
@@ -1065,6 +1138,7 @@ function renderSaleDialog() {
   const container = $("#sale-detail-body");
   container.replaceChildren(buildReceipt(sale));
   $("#void-box").hidden = sale.status === "voided";
+  $("#fiscal-draft-button").hidden = sale.status === "voided";
   $("#print-sale-button").textContent = "Imprimir ticket";
 }
 
@@ -1076,13 +1150,17 @@ function buildReceipt(sale) {
     h("h3", { text: settings.store_name }),
     settings.store_address ? h("p", { text: settings.store_address }) : null,
     settings.store_phone ? h("p", { text: `Tel. ${settings.store_phone}` }) : null,
-    settings.store_tax_id ? h("p", { text: `RFC: ${settings.store_tax_id}` }) : null
+    settings.store_tax_id
+      ? h("p", { text: `RUC: ${settings.store_tax_id}${settings.ruc_dv ? `-${settings.ruc_dv}` : ""}` })
+      : null
   );
+  const paymentLabel = PAYMENT_LABELS[sale.payment_method] || sale.payment_method;
+  const paymentReference = sale.payment_reference ? ` · Ref. ${sale.payment_reference}` : "";
   const meta = h(
     "div",
     { class: "receipt-meta" },
     h("span", { text: formatDateTime(sale.created_at) }),
-    h("span", { text: `Pago: ${PAYMENT_LABELS[sale.payment_method] || sale.payment_method}` })
+    h("span", { text: `Pago: ${paymentLabel}${paymentReference}` })
   );
   const table = h("table", { class: "receipt-items" });
   table.appendChild(
@@ -1187,11 +1265,19 @@ function buildPrintableReceipt(sale) {
   root.appendChild(center("h1", state.settings.store_name));
   if (state.settings.store_address) root.appendChild(center("p", state.settings.store_address));
   if (state.settings.store_phone) root.appendChild(center("p", `Tel. ${state.settings.store_phone}`));
-  if (state.settings.store_tax_id) root.appendChild(center("p", `RFC: ${state.settings.store_tax_id}`));
+  if (state.settings.store_tax_id) {
+    root.appendChild(
+      center(
+        "p",
+        `RUC: ${state.settings.store_tax_id}${state.settings.ruc_dv ? `-${state.settings.ruc_dv}` : ""}`
+      )
+    );
+  }
   root.appendChild(h("hr"));
   root.appendChild(h("p", { text: `Folio: ${sale.folio}` }));
   root.appendChild(h("p", { text: `Fecha: ${formatDateTime(sale.created_at)}` }));
-  root.appendChild(h("p", { text: `Pago: ${PAYMENT_LABELS[sale.payment_method] || sale.payment_method}` }));
+  const printablePayment = `${PAYMENT_LABELS[sale.payment_method] || sale.payment_method}${sale.payment_reference ? ` · Ref. ${sale.payment_reference}` : ""}`;
+  root.appendChild(h("p", { text: `Pago: ${printablePayment}` }));
   root.appendChild(h("hr"));
   const table = h("table");
   table.appendChild(
@@ -1240,6 +1326,90 @@ function printCurrentSale() {
   const root = $("#receipt-print");
   root.replaceChildren(buildPrintableReceipt(state.currentSale));
   window.print();
+}
+
+// ------------------------------------------------------------- fiscal (DGI)
+async function openFiscalDraft() {
+  const sale = state.currentSale;
+  if (!sale) return;
+  const button = $("#fiscal-draft-button");
+  button.disabled = true;
+  button.textContent = "Preparando…";
+  try {
+    const draft = await api(`/api/sales/${sale.id}/fiscal-draft`);
+    state.currentFiscalDraft = draft;
+    const status = $("#fiscal-draft-status");
+    status.replaceChildren();
+    const ready = draft.adapter && draft.adapter.ready;
+    status.appendChild(
+      h("span", {
+        class: `fiscal-summary-badge${ready ? " is-ready" : ""}`,
+        text: ready
+          ? "Datos mínimos completos para el adaptador PAC"
+          : `Faltan ${draft.adapter ? draft.adapter.missing.length : "varios"} requisito(s) de configuración`,
+      })
+    );
+    $("#fiscal-draft-output").textContent = JSON.stringify(draft, null, 2);
+    $("#fiscal-dialog-title").textContent = `Borrador PAC · ${draft.sale.folio}`;
+    openDialog("fiscal-dialog");
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    button.disabled = false;
+    button.textContent = "Ver borrador DGI";
+  }
+}
+
+function downloadFiscalDraft() {
+  if (!state.currentFiscalDraft) return;
+  const draft = state.currentFiscalDraft;
+  const blob = new Blob([JSON.stringify(draft, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const anchor = h("a", {
+    href: url,
+    download: `borrador-pac-${draft.sale.folio}.json`,
+  });
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  URL.revokeObjectURL(url);
+  toast("Borrador JSON descargado. No es una factura electrónica.");
+}
+
+function renderFiscalReadiness(readiness) {
+  const container = $("#fiscal-readiness");
+  container.replaceChildren();
+  container.appendChild(
+    h("span", {
+      class: `fiscal-summary-badge${readiness.ready ? " is-ready" : ""}`,
+      text: readiness.ready ? "Datos mínimos completos" : `Faltan ${readiness.missing.length} requisito(s)`,
+    })
+  );
+  for (const check of readiness.checks) {
+    container.appendChild(
+      h(
+        "div",
+        { class: `fiscal-check ${check.ok ? "is-ok" : "is-missing"}` },
+        h("span", { class: "check-dot", "aria-hidden": "true", text: check.ok ? "✓" : "!" }),
+        h(
+          "div",
+          {},
+          h("strong", { text: check.label }),
+          h("small", { text: check.ok ? check.detail : `Pendiente: ${check.detail}` })
+        )
+      )
+    );
+  }
+}
+
+async function refreshFiscalReadiness() {
+  const container = $("#fiscal-readiness");
+  container.replaceChildren(h("p", { class: "muted small", text: "Revisando configuración fiscal…" }));
+  try {
+    renderFiscalReadiness(await api("/api/fiscal/readiness"));
+  } catch (error) {
+    container.replaceChildren(h("p", { class: "form-error", text: error.message }));
+  }
 }
 
 // ----------------------------------------------------------------- history
@@ -1405,10 +1575,24 @@ function renderSettingsForm() {
   $("#setting-store-address").value = settings.store_address;
   $("#setting-store-phone").value = settings.store_phone;
   $("#setting-store-tax-id").value = settings.store_tax_id;
+  $("#setting-ruc-dv").value = settings.ruc_dv;
   $("#setting-receipt-footer").value = settings.receipt_footer;
   $("#setting-currency-symbol").value = settings.currency_symbol;
   $("#setting-low-stock").value = String(settings.low_stock_default);
   $("#setting-negative-stock").checked = settings.allow_negative_stock;
+  $("#setting-legal-name").value = settings.legal_name;
+  $("#setting-fiscal-email").value = settings.fiscal_email;
+  $("#setting-taxpayer-type").value = settings.taxpayer_type;
+  $("#setting-dgi-environment").value = settings.dgi_environment;
+  $("#setting-dgi-branch").value = settings.dgi_branch_code;
+  $("#setting-dgi-point").value = settings.dgi_billing_point;
+  $("#setting-dgi-location-code").value = settings.dgi_location_code;
+  $("#setting-dgi-province").value = settings.dgi_province;
+  $("#setting-dgi-district").value = settings.dgi_district;
+  $("#setting-dgi-corregimiento").value = settings.dgi_corregimiento;
+  $("#setting-dgi-pac-provider").value = settings.dgi_pac_provider;
+  $("#setting-dgi-pac-endpoint").value = settings.dgi_pac_endpoint;
+  $("#setting-dgi-cert-ready").checked = settings.dgi_certificate_ready;
 }
 
 async function submitSettingsForm(event) {
@@ -1431,10 +1615,24 @@ async function submitSettingsForm(event) {
           store_address: $("#setting-store-address").value.trim(),
           store_phone: $("#setting-store-phone").value.trim(),
           store_tax_id: $("#setting-store-tax-id").value.trim(),
+          ruc_dv: $("#setting-ruc-dv").value.trim(),
           receipt_footer: $("#setting-receipt-footer").value.trim(),
           currency_symbol: symbol,
           low_stock_default: lowStock,
           allow_negative_stock: $("#setting-negative-stock").checked,
+          legal_name: $("#setting-legal-name").value.trim(),
+          fiscal_email: $("#setting-fiscal-email").value.trim(),
+          taxpayer_type: $("#setting-taxpayer-type").value,
+          dgi_environment: $("#setting-dgi-environment").value,
+          dgi_branch_code: $("#setting-dgi-branch").value.trim(),
+          dgi_billing_point: $("#setting-dgi-point").value.trim(),
+          dgi_location_code: $("#setting-dgi-location-code").value.trim(),
+          dgi_province: $("#setting-dgi-province").value.trim(),
+          dgi_district: $("#setting-dgi-district").value.trim(),
+          dgi_corregimiento: $("#setting-dgi-corregimiento").value.trim(),
+          dgi_pac_provider: $("#setting-dgi-pac-provider").value.trim(),
+          dgi_pac_endpoint: $("#setting-dgi-pac-endpoint").value.trim(),
+          dgi_certificate_ready: $("#setting-dgi-cert-ready").checked,
         },
       });
     } finally {
@@ -1445,6 +1643,7 @@ async function submitSettingsForm(event) {
     renderSettingsForm();
     renderProducts();
     renderCart();
+    refreshFiscalReadiness();
     toast("Ajustes guardados.");
   } catch (error) {
     toast(error.message, "error");
@@ -1523,7 +1722,9 @@ function bindEvents() {
   });
   $$(".payment-option").forEach((button) => {
     button.addEventListener("click", () => {
+      const changed = state.payment !== button.dataset.payment;
       state.payment = button.dataset.payment;
+      if (changed) $("#payment-reference").value = "";
       renderPaymentSelection();
       updateCartTotals();
     });
@@ -1572,6 +1773,9 @@ function bindEvents() {
   $("#report-apply").addEventListener("click", loadReport);
   $("#void-button").addEventListener("click", voidCurrentSale);
   $("#print-sale-button").addEventListener("click", printCurrentSale);
+  $("#fiscal-draft-button").addEventListener("click", openFiscalDraft);
+  $("#download-fiscal-draft").addEventListener("click", downloadFiscalDraft);
+  $("#refresh-fiscal").addEventListener("click", refreshFiscalReadiness);
   $("#settings-form").addEventListener("submit", submitSettingsForm);
   $("#backup-button").addEventListener("click", createBackup);
 

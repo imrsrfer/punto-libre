@@ -213,7 +213,7 @@ class Application:
         s = self.service
 
         if path == "/api/health" and method == "GET":
-            return json_response(200, {"status": "ok", "version": "0.1.0"})
+            return json_response(200, {"status": "ok", "version": "0.2.0"})
 
         if path == "/api/bootstrap" and method == "GET":
             return json_response(
@@ -300,6 +300,10 @@ class Application:
         if match and method == "GET":
             return json_response(200, s.get_sale(int(match.group(1))))
 
+        match = re.fullmatch(r"/api/sales/(\d+)/fiscal-draft", path)
+        if match and method == "GET":
+            return json_response(200, s.fiscal_draft(int(match.group(1))))
+
         match = re.fullmatch(r"/api/sales/(\d+)/void", path)
         if match and method == "POST":
             return json_response(
@@ -314,6 +318,9 @@ class Application:
                     to_date=self._param(query, "to"),
                 ),
             )
+
+        if path == "/api/fiscal/readiness" and method == "GET":
+            return json_response(200, s.get_fiscal_readiness())
 
         if path == "/api/backups" and method == "POST":
             self._json_body(headers, body)
@@ -339,6 +346,7 @@ class Application:
             "/api/products": ["GET", "POST"],
             "/api/sales": ["GET", "POST"],
             "/api/reports/summary": ["GET"],
+            "/api/fiscal/readiness": ["GET"],
             "/api/backups": ["POST"],
         }
         if path in exact:
@@ -348,6 +356,8 @@ class Application:
         if re.fullmatch(r"/api/products/\d+/stock", path):
             return ["POST"]
         if re.fullmatch(r"/api/sales/\d+", path):
+            return ["GET"]
+        if re.fullmatch(r"/api/sales/\d+/fiscal-draft", path):
             return ["GET"]
         if re.fullmatch(r"/api/sales/\d+/void", path):
             return ["POST"]
