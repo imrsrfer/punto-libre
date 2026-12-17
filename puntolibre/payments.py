@@ -11,8 +11,8 @@ from typing import Protocol
 
 from .errors import ValidationError
 
-PAYMENT_METHODS = ("cash", "card", "clave", "yappy", "ach", "transfer")
-PAYMENT_ORDER = ("cash", "yappy", "clave", "card", "ach", "transfer")
+PAYMENT_METHODS = ("cash", "card", "clave", "yappy", "ach", "transfer", "credit")
+PAYMENT_ORDER = ("cash", "yappy", "clave", "card", "ach", "transfer", "credit")
 PAYMENT_LABELS = {
     "cash": "Efectivo",
     "card": "Tarjeta",
@@ -20,6 +20,8 @@ PAYMENT_LABELS = {
     "yappy": "Yappy",
     "ach": "ACH Directo",
     "transfer": "Transferencia",
+    "credit": "Crédito",
+    "mixed": "Pago mixto",
 }
 
 # The legacy sales.payment_method CHECK only knows these three settlement classes.
@@ -31,6 +33,7 @@ LEGACY_PAYMENT_CLASS = {
     "yappy": "transfer",
     "ach": "transfer",
     "transfer": "transfer",
+    "credit": "transfer",
 }
 # Provider references for these rails identify a single confirmed payment. Card
 # approval codes are intentionally excluded because acquirers may reuse them.
@@ -75,7 +78,7 @@ class ManualPaymentGateway:
         if reference is not None and not isinstance(reference, str):
             raise ValidationError("La referencia de pago debe ser texto.")
         normalized = (reference or "").strip()
-        if method != "cash" and not normalized:
+        if method not in {"cash", "credit"} and not normalized:
             raise ValidationError(
                 f"Registra la referencia de confirmación de {PAYMENT_LABELS[method]}.",
                 code="payment_reference_required",

@@ -15,6 +15,12 @@ const dom = await JSDOM.fromURL(baseUrl, {
   pretendToBeVisual: true,
   virtualConsole,
   beforeParse(window) {
+    window.addEventListener("error", (event) => {
+      logs.push(`window.error: ${event.message}`);
+    });
+    window.addEventListener("unhandledrejection", (event) => {
+      logs.push(`unhandledrejection: ${event.reason && event.reason.message ? event.reason.message : event.reason}`);
+    });
     window.fetch = (input, init) => globalThis.fetch(new URL(String(input), baseUrl), init);
     window.print = () => {
       window.__printed = (window.__printed || 0) + 1;
@@ -148,19 +154,8 @@ try {
   );
   assert.match($("#sale-detail-body").textContent, /Yappy/);
   assert.match($("#sale-detail-body").textContent, /YAPPY-778899/);
-  click("#fiscal-draft-button");
-  await waitFor(
-    () => $("#fiscal-dialog").hasAttribute("open") && $("#fiscal-draft-output").textContent.includes("panama-dgi-draft"),
-    "fiscal integration draft dialog"
-  );
-  const fiscalDraft = JSON.parse($("#fiscal-draft-output").textContent);
-  assert.equal(fiscalDraft.official_document, false);
-  assert.equal(fiscalDraft.totals.total_cents, 3600);
-  assert.equal(fiscalDraft.payment.method, "yappy");
-  assert.equal(fiscalDraft.payment.reference, "YAPPY-778899");
-  assert.match($("#fiscal-draft-status").textContent, /requisito/);
-  click($("#fiscal-dialog .modal-header [data-close]"));
-  assert.equal($("#fiscal-dialog").hasAttribute("open"), false);
+  assert.equal($("#fiscal-draft-button").hidden, true);
+  assert.equal($("#fiscal-card").hidden, true);
   click($("#sale-dialog .modal-header [data-close]"));
 
   nav("Reportes");
@@ -175,6 +170,102 @@ try {
   await waitFor(() => $$("#history-body tr").length === 2, "two history rows");
   assert.match($("#history-body").textContent, /V-000001/);
   assert.match($("#history-body").textContent, /V-000002/);
+
+  nav("Clientes");
+  await waitFor(() => $("#customer-empty") && !$("#customer-empty").hidden, "empty customers view");
+  click("#open-new-customer");
+  await waitFor(() => $("#customer-dialog").hasAttribute("open"), "customer dialog opens");
+  setValue($("#customer-name"), "María Cliente");
+  setValue($("#customer-phone"), "6000-1234");
+  setValue($("#customer-address"), "Chitré");
+  setValue($("#customer-limit"), "100");
+  click("#customer-submit");
+  await waitFor(() => !$("#customer-dialog").hasAttribute("open"), "customer dialog closes");
+  await waitFor(() => $$("#customer-body tr").length === 1, "customer row appears");
+  assert.match($("#customer-body").textContent, /C-0001/);
+  assert.match($("#customer-body").textContent, /María Cliente/);
+  assert.match($("#customer-body").textContent, /\$100\.00/);
+  assert.equal($("#customer-count").textContent, "1");
+
+  nav("Caja");
+  const arrozCredito = $$(".product-card").find((card) => card.textContent.includes("Arroz súper 1 kg"));
+  click(arrozCredito);
+  click($$(".payment-option").find((button) => button.dataset.payment === "credit"));
+  assert.equal($("#credit-panel").hidden, false);
+  assert.equal($("#electronic-payment-panel").hidden, true);
+  assert.match($("#credit-hint").textContent, /Selecciona un cliente/);
+  const customerSelect = $("#sale-customer");
+  const mariaOption = Array.from(customerSelect.options).find((option) => option.textContent.includes("María Cliente"));
+  setValue(customerSelect, mariaOption.value, "change");
+  assert.match($("#credit-hint").textContent, /Se cargarán \$28\.50/);
+  assert.equal($("#credit-available").textContent, "$100.00");
+  click("#checkout-button");
+  await waitFor(
+    () => $("#sale-dialog").hasAttribute("open") && $("#sale-modal-title").textContent === "V-000003",
+    "credit sale dialog"
+  );
+  assert.match($("#sale-detail-body").textContent, /Cliente: María Cliente/);
+  assert.match($("#sale-detail-body").textContent, /Pago: Crédito/);
+  assert.match($("#sale-detail-body").textContent, /Total\$28\.50/);
+  click($("#sale-dialog .modal-header [data-close]"));
+
+  nav("Clientes");
+  await waitFor(
+    () => $$("#customer-body tr").length === 1 && $("#customer-body").textContent.includes("$28.50"),
+    "credit balance appears in customers table"
+  );
+  assert.match($("#customer-body").textContent, /\$71\.50/);
+  assert.equal($("#customer-receivable").textContent, "$28.50");
+  click($$("#customer-body .link-button").find((button) => button.textContent === "Abonar"));
+  await waitFor(() => $("#credit-payment-dialog").hasAttribute("open"), "credit payment dialog opens");
+  setValue($("#credit-payment-amount"), "10");
+  click("#credit-payment-submit");
+  await waitFor(() => !$("#credit-payment-dialog").hasAttribute("open"), "credit payment dialog closes");
+  await waitFor(
+    () => $("#customer-body").textContent.includes("$18.50") && $("#customer-body").textContent.includes("$81.50"),
+    "credit payment updates balance"
+  );
+  assert.equal($("#customer-receivable").textContent, "$18.50");
+  click($$("#customer-body .link-button").find((button) => button.textContent === "Estado"));
+  await waitFor(
+    () => $("#customer-account-dialog").hasAttribute("open") && $("#customer-account-body").textContent.includes("Cargo por venta"),
+    "customer account statement opens"
+  );
+  assert.match($("#customer-account-body").textContent, /Abono recibido/);
+  assert.match($("#customer-account-dialog").textContent, /María Cliente/);
+  assert.match($("#customer-account-body").textContent, /\$18\.50/);
+  click($("#customer-account-dialog .modal-header [data-close]"));
+
+  nav("Caja");
+  const aguaMixta = $$(".product-card").find((card) => card.textContent.includes("Agua natural 1.5 L"));
+  click(aguaMixta);
+  click($$(".payment-option").find((button) => button.dataset.payment === "mixed"));
+  assert.equal($("#mixed-panel").hidden, false);
+  assert.equal($("#cash-panel").hidden, true);
+  assert.equal($("#electronic-payment-panel").hidden, true);
+  setValue($("#mixed-cash-amount"), "5");
+  setValue($("#mixed-cash-tendered"), "10");
+  setValue($("#mixed-yappy-amount"), "3");
+  setValue($("#mixed-yappy-ref"), "YAPPY-MIX-1");
+  setValue($("#mixed-credit-amount"), "10");
+  assert.equal($("#mixed-applied").textContent, "$18.00");
+  assert.equal($("#mixed-remaining").textContent, "$0.00");
+  const mixedCustomer = Array.from($("#sale-customer").options).find((option) => option.textContent.includes("María Cliente"));
+  setValue($("#sale-customer"), mixedCustomer.value, "change");
+  click("#checkout-button");
+  await waitFor(
+    () => $("#sale-dialog").hasAttribute("open") && $("#sale-modal-title").textContent === "V-000004",
+    "mixed payment sale dialog"
+  );
+  assert.match($("#sale-detail-body").textContent, /Pago: Efectivo \$5\.00 \+ Yappy \$3\.00 · Ref\. YAPPY-MIX-1 \+ Crédito \$10\.00/);
+  assert.match($("#sale-detail-body").textContent, /Recibido\$13\.00/);
+  assert.match($("#sale-detail-body").textContent, /Cambio\$5\.00/);
+  click($("#sale-dialog .modal-header [data-close]"));
+  nav("Clientes");
+  await waitFor(
+    () => $("#customer-body").textContent.includes("$28.50") && $("#customer-receivable").textContent === "$28.50",
+    "mixed sale credit portion updates customer balance"
+  );
 
   nav("Inventario");
   await waitFor(() => $$("#inventory-body tr").length === 12, "inventory rows");
@@ -239,28 +330,11 @@ try {
   setValue($("#setting-receipt-footer"), "Gracias por comprar en el barrio");
   setValue($("#setting-store-tax-id"), "123456789");
   setValue($("#setting-ruc-dv"), "12");
-  setValue($("#setting-legal-name"), "Abarrotes Prueba, S.A.");
-  setValue($("#setting-fiscal-email"), "fiscal@abarrotes.example.pa");
-  setValue($("#setting-taxpayer-type"), "2");
-  setValue($("#setting-dgi-environment"), "test");
-  setValue($("#setting-dgi-branch"), "0000");
-  setValue($("#setting-dgi-point"), "001");
-  setValue($("#setting-dgi-location-code"), "08010101");
-  setValue($("#setting-dgi-province"), "Panamá");
-  setValue($("#setting-dgi-district"), "Panamá");
-  setValue($("#setting-dgi-corregimiento"), "Curundú");
-  setValue($("#setting-dgi-pac-provider"), "PAC de prueba");
-  setValue($("#setting-dgi-pac-endpoint"), "https://pac.example.pa/recepcion");
-  $("#setting-dgi-cert-ready").checked = true;
-  $("#setting-dgi-cert-ready").dispatchEvent(new window.Event("change", { bubbles: true }));
   $("#setting-tax-reviewed").checked = true;
   $("#setting-tax-reviewed").dispatchEvent(new window.Event("change", { bubbles: true }));
   click($('#settings-form button[type="submit"]'));
   await waitFor(() => $("#store-name-top").textContent === "Abarrotes Prueba", "store name update");
   assert.equal(document.title, "Abarrotes Prueba · Punto Libre");
-  await waitFor(() => $("#fiscal-readiness .fiscal-check.is-ok"), "fiscal readiness update");
-  assert.equal($$("#fiscal-readiness .fiscal-check.is-missing").length, 0);
-  assert.match($("#fiscal-readiness").textContent, /Datos mínimos completos/);
   click("#backup-button");
   await waitFor(() => $("#backup-result").textContent.includes("Respaldo creado"), "backup result");
 
@@ -274,12 +348,14 @@ try {
         "cash sale with discount/change",
         "printable receipt",
         "history and void",
-        "Yappy sale with required reference and fiscal draft preview",
+        "Yappy sale with required reference",
         "reports",
+        "customer account, credit sale and credit payment",
+        "mixed payment with cash, Yappy reference and store credit",
         "new product with HTML payload escaped",
         "stock adjustment",
         "CSV import",
-        "settings, DGI readiness and backup",
+        "settings and backup",
       ],
     })
   );

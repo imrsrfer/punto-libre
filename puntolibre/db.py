@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 DEFAULT_SETTINGS: dict[str, str] = {
     "store_name": "Mi tienda",
@@ -50,6 +50,20 @@ CREATE TABLE IF NOT EXISTS categories (
     name TEXT NOT NULL COLLATE NOCASE UNIQUE
 );
 
+CREATE TABLE IF NOT EXISTS customers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    code TEXT NOT NULL COLLATE NOCASE UNIQUE,
+    name TEXT NOT NULL,
+    phone TEXT NOT NULL DEFAULT '',
+    address TEXT NOT NULL DEFAULT '',
+    credit_limit_cents INTEGER NOT NULL DEFAULT 0 CHECK (credit_limit_cents >= 0),
+    balance_cents INTEGER NOT NULL DEFAULT 0,
+    notes TEXT NOT NULL DEFAULT '',
+    active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS products (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     sku TEXT NOT NULL COLLATE NOCASE UNIQUE,
@@ -78,6 +92,7 @@ CREATE TABLE IF NOT EXISTS sales (
     payment_method TEXT NOT NULL CHECK (payment_method IN ('cash', 'card', 'transfer')),
     payment_rail TEXT NOT NULL DEFAULT '',
     payment_reference TEXT NOT NULL DEFAULT '',
+    customer_id INTEGER REFERENCES customers(id) ON DELETE SET NULL,
     status TEXT NOT NULL DEFAULT 'completed' CHECK (status IN ('completed', 'voided')),
     voided_at TEXT,
     void_reason TEXT
@@ -108,6 +123,38 @@ CREATE TABLE IF NOT EXISTS inventory_movements (
     created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS sale_payments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    sale_id INTEGER NOT NULL REFERENCES sales(id) ON DELETE CASCADE,
+    method TEXT NOT NULL CHECK (method IN ('cash', 'card', 'clave', 'yappy', 'ach', 'transfer', 'credit')),
+    amount_cents INTEGER NOT NULL CHECK (amount_cents > 0),
+    tendered_cents INTEGER NOT NULL DEFAULT 0 CHECK (tendered_cents >= 0),
+    reference TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS credit_payments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    customer_id INTEGER NOT NULL REFERENCES customers(id) ON DELETE RESTRICT,
+    amount_cents INTEGER NOT NULL CHECK (amount_cents > 0),
+    method TEXT NOT NULL CHECK (method IN ('cash', 'card', 'clave', 'yappy', 'ach', 'transfer')),
+    reference TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS customer_account_movements (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    customer_id INTEGER NOT NULL REFERENCES customers(id) ON DELETE RESTRICT,
+    kind TEXT NOT NULL CHECK (kind IN ('charge', 'payment', 'charge_reversal', 'adjustment')),
+    amount_cents INTEGER NOT NULL,
+    balance_after_cents INTEGER NOT NULL,
+    sale_id INTEGER REFERENCES sales(id) ON DELETE SET NULL,
+    credit_payment_id INTEGER REFERENCES credit_payments(id) ON DELETE SET NULL,
+    note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_products_category ON products(category_id);
 CREATE INDEX IF NOT EXISTS idx_products_active ON products(active);
 CREATE INDEX IF NOT EXISTS idx_sales_created_at ON sales(created_at);
@@ -115,6 +162,11 @@ CREATE INDEX IF NOT EXISTS idx_sales_status ON sales(status);
 CREATE INDEX IF NOT EXISTS idx_sale_items_sale ON sale_items(sale_id);
 CREATE INDEX IF NOT EXISTS idx_sale_items_product ON sale_items(product_id);
 CREATE INDEX IF NOT EXISTS idx_movements_product ON inventory_movements(product_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_customers_name ON customers(name COLLATE NOCASE);
+CREATE INDEX IF NOT EXISTS idx_sale_payments_sale ON sale_payments(sale_id);
+CREATE INDEX IF NOT EXISTS idx_sale_payments_method ON sale_payments(method);
+CREATE INDEX IF NOT EXISTS idx_credit_payments_customer ON credit_payments(customer_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_account_customer ON customer_account_movements(customer_id, created_at);
 """
 
 
@@ -192,6 +244,30 @@ class Database:
                     # migration's default ITBMS code masquerade as reviewed data.
                     conn.execute("UPDATE products SET tax_assumed = 1")
                     conn.execute("UPDATE sale_items SET tax_assumed = 1")
+            if version < 4:
+                self._add_column_if_missing(
+                    conn,
+                    "sales",
+                    "customer_id",
+                    "INTEGER REFERENCES customers(id) ON DELETE SET NULL",
+                )
+                if version > 0:
+                    # Freeze each historical sale's payment breakdown. Legacy
+                    # cash sales store tendered cash; non-cash sales store total.
+                    conn.execute(
+                        """
+                        INSERT INTO sale_payments(sale_id, method, amount_cents,
+                                                  tendered_cents, reference, created_at)
+                        SELECT s.id,
+                               CASE WHEN s.payment_rail <> '' THEN s.payment_rail ELSE s.payment_method END,
+                               s.total_cents,
+                               CASE WHEN s.payment_method = 'cash' THEN s.paid_cents ELSE s.total_cents END,
+                               s.payment_reference,
+                               s.created_at
+                        FROM sales s
+                        WHERE NOT EXISTS (SELECT 1 FROM sale_payments sp WHERE sp.sale_id = s.id)
+                        """
+                    )
             conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_sales_reference "

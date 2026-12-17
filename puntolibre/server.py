@@ -213,7 +213,7 @@ class Application:
         s = self.service
 
         if path == "/api/health" and method == "GET":
-            return json_response(200, {"status": "ok", "version": "0.2.1"})
+            return json_response(200, {"status": "ok", "version": "0.3.0"})
 
         if path == "/api/bootstrap" and method == "GET":
             return json_response(
@@ -296,6 +296,41 @@ class Application:
             if method == "POST":
                 return json_response(201, s.create_sale(self._json_body(headers, body)))
 
+        if path == "/api/customers":
+            if method == "GET":
+                return json_response(
+                    200,
+                    {
+                        "customers": s.list_customers(
+                            query=self._param(query, "q", "") or "",
+                            include_inactive=self._bool_query(query, "include_inactive"),
+                        )
+                    },
+                )
+            if method == "POST":
+                return json_response(201, s.create_customer(self._json_body(headers, body)))
+
+        match = re.fullmatch(r"/api/customers/(\d+)", path)
+        if match:
+            customer_id = int(match.group(1))
+            if method == "GET":
+                return json_response(200, s.get_customer(customer_id))
+            if method == "PUT":
+                return json_response(
+                    200, s.update_customer(customer_id, self._json_body(headers, body))
+                )
+
+        match = re.fullmatch(r"/api/customers/(\d+)/account", path)
+        if match and method == "GET":
+            return json_response(200, s.get_customer_account(int(match.group(1))))
+
+        match = re.fullmatch(r"/api/customers/(\d+)/payments", path)
+        if match and method == "POST":
+            return json_response(
+                201,
+                s.record_credit_payment(int(match.group(1)), self._json_body(headers, body)),
+            )
+
         match = re.fullmatch(r"/api/sales/(\d+)", path)
         if match and method == "GET":
             return json_response(200, s.get_sale(int(match.group(1))))
@@ -345,6 +380,7 @@ class Application:
             "/api/products/import": ["POST"],
             "/api/products": ["GET", "POST"],
             "/api/sales": ["GET", "POST"],
+            "/api/customers": ["GET", "POST"],
             "/api/reports/summary": ["GET"],
             "/api/fiscal/readiness": ["GET"],
             "/api/backups": ["POST"],
@@ -354,6 +390,12 @@ class Application:
         if re.fullmatch(r"/api/products/\d+", path):
             return ["GET", "PUT"]
         if re.fullmatch(r"/api/products/\d+/stock", path):
+            return ["POST"]
+        if re.fullmatch(r"/api/customers/\d+", path):
+            return ["GET", "PUT"]
+        if re.fullmatch(r"/api/customers/\d+/account", path):
+            return ["GET"]
+        if re.fullmatch(r"/api/customers/\d+/payments", path):
             return ["POST"]
         if re.fullmatch(r"/api/sales/\d+", path):
             return ["GET"]

@@ -38,6 +38,10 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.3-5.7L4 8.5M4 4v4.5h4.5M12 8v4l3 2"/></svg>
             <span>Historial</span>
           </button>
+          <button class="nav-item" type="button" data-view="customers">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 20v-2a4 4 0 0 0-4-4H7a4 4 0 0 0-4 4v2M9.5 10a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7ZM17 11h5M19.5 8.5v5M17 16h5"/></svg>
+            <span>Clientes</span>
+          </button>
           <button class="nav-item" type="button" data-view="reports">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20V10M12 20V4M19 20v-7M3 20h18"/></svg>
             <span>Reportes</span>
@@ -57,7 +61,7 @@
         </div>
         <footer class="sidebar-footer">
           <span>Software libre</span>
-          <span>v0.2.1</span>
+          <span>v0.3.0</span>
         </footer>
       </aside>
 
@@ -140,6 +144,12 @@
                     <strong id="cart-total">$0.00</strong>
                   </div>
 
+                  <label class="field cart-customer-field" for="sale-customer">Cliente
+                    <select id="sale-customer">
+                      <option value="">Público general</option>
+                    </select>
+                  </label>
+
                   <fieldset class="payment-fieldset">
                     <legend>Forma de pago</legend>
                     <div class="payment-options" id="payment-options">
@@ -149,6 +159,8 @@
                       <button type="button" class="payment-option" data-payment="card" aria-pressed="false">Tarjeta</button>
                       <button type="button" class="payment-option" data-payment="ach" aria-pressed="false">ACH Directo</button>
                       <button type="button" class="payment-option" data-payment="transfer" aria-pressed="false">Transfer.</button>
+                      <button type="button" class="payment-option" data-payment="credit" aria-pressed="false">Crédito</button>
+                      <button type="button" class="payment-option" data-payment="mixed" aria-pressed="false">Pago mixto</button>
                     </div>
                   </fieldset>
 
@@ -168,6 +180,51 @@
                     <label for="payment-reference" id="payment-reference-label">Referencia de pago</label>
                     <input id="payment-reference" class="payment-reference-input" type="text" maxlength="80" autocomplete="off" placeholder="Código de confirmación" aria-describedby="payment-reference-hint">
                     <p id="payment-reference-hint" class="payment-hint">Confirma el cobro en el sistema del banco o terminal y registra aquí su referencia.</p>
+                  </div>
+
+                  <div id="credit-panel" class="cash-panel credit-panel" hidden>
+                    <p id="credit-hint" class="payment-hint">Selecciona un cliente con línea de crédito para cobrar a crédito.</p>
+                    <div class="credit-mini-summary">
+                      <span>Saldo actual <strong id="credit-current-balance">—</strong></span>
+                      <span>Crédito disponible <strong id="credit-available">—</strong></span>
+                    </div>
+                  </div>
+
+                  <div id="mixed-panel" class="cash-panel mixed-panel" hidden>
+                    <p class="payment-hint">Reparte el total entre varias formas de pago. Deja vacías las que no uses.</p>
+                    <div class="mixed-grid">
+                      <label for="mixed-cash-amount">Efectivo</label>
+                      <label for="mixed-cash-tendered">Efectivo recibido</label>
+                      <input id="mixed-cash-amount" type="number" inputmode="decimal" min="0" step="0.01" placeholder="0.00">
+                      <input id="mixed-cash-tendered" type="number" inputmode="decimal" min="0" step="0.01" placeholder="Igual al aplicado">
+                      <label for="mixed-yappy-amount">Yappy</label>
+                      <label for="mixed-yappy-ref">Referencia Yappy</label>
+                      <input id="mixed-yappy-amount" type="number" inputmode="decimal" min="0" step="0.01" placeholder="0.00">
+                      <input id="mixed-yappy-ref" type="text" maxlength="80" placeholder="Confirmación">
+                      <label for="mixed-clave-amount">Clave</label>
+                      <label for="mixed-clave-ref">Autorización Clave</label>
+                      <input id="mixed-clave-amount" type="number" inputmode="decimal" min="0" step="0.01" placeholder="0.00">
+                      <input id="mixed-clave-ref" type="text" maxlength="80" placeholder="Autorización">
+                      <label for="mixed-card-amount">Tarjeta</label>
+                      <label for="mixed-card-ref">Referencia Tarjeta</label>
+                      <input id="mixed-card-amount" type="number" inputmode="decimal" min="0" step="0.01" placeholder="0.00">
+                      <input id="mixed-card-ref" type="text" maxlength="80" placeholder="Aprobación">
+                      <label for="mixed-ach-amount">ACH Directo</label>
+                      <label for="mixed-ach-ref">Referencia ACH</label>
+                      <input id="mixed-ach-amount" type="number" inputmode="decimal" min="0" step="0.01" placeholder="0.00">
+                      <input id="mixed-ach-ref" type="text" maxlength="80" placeholder="Operación">
+                      <label for="mixed-transfer-amount">Transferencia</label>
+                      <label for="mixed-transfer-ref">Referencia transferencia</label>
+                      <input id="mixed-transfer-amount" type="number" inputmode="decimal" min="0" step="0.01" placeholder="0.00">
+                      <input id="mixed-transfer-ref" type="text" maxlength="80" placeholder="Operación">
+                      <label for="mixed-credit-amount">Crédito del cliente</label>
+                      <span class="muted small">Requiere cliente seleccionado</span>
+                      <input id="mixed-credit-amount" type="number" inputmode="decimal" min="0" step="0.01" placeholder="0.00">
+                    </div>
+                    <div class="credit-mini-summary">
+                      <span>Asignado <strong id="mixed-applied">$0.00</strong></span>
+                      <span>Falta por asignar <strong id="mixed-remaining">$0.00</strong></span>
+                    </div>
                   </div>
 
                   <button class="btn btn-primary btn-checkout" id="checkout-button" type="button" disabled>
@@ -267,6 +324,54 @@
                 <h3>No hay ventas en este periodo</h3>
                 <p>Cuando cobres un ticket aparecerá aquí, con su detalle completo.</p>
                 <button type="button" class="btn btn-secondary" data-go="pos">Ir a caja</button>
+              </div>
+            </div>
+          </section>
+
+          <!-- CLIENTES -->
+          <section class="view" id="view-customers" hidden>
+            <div class="section-toolbar">
+              <div class="filter-row">
+                <label class="search-field">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m21 21-4.3-4.3M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0Z"/></svg>
+                  <input id="customer-search" type="search" placeholder="Buscar por código, nombre o teléfono…" aria-label="Buscar clientes">
+                </label>
+                <label class="check-chip"><input type="checkbox" id="customer-inactive"> Incluir inactivos</label>
+              </div>
+              <div class="action-row">
+                <button class="btn btn-primary" id="open-new-customer" type="button"><span aria-hidden="true">＋</span> Nuevo cliente</button>
+              </div>
+            </div>
+            <div class="metric-grid customer-metrics">
+              <article class="metric-card"><span class="metric-label">Clientes activos</span><strong id="customer-count">—</strong><span class="metric-note">En la lista actual</span></article>
+              <article class="metric-card"><span class="metric-label">Cuentas por cobrar</span><strong id="customer-receivable">—</strong><span class="metric-note">Saldo pendiente total</span></article>
+              <article class="metric-card"><span class="metric-label">Crédito disponible</span><strong id="customer-available">—</strong><span class="metric-note">Límite menos saldo</span></article>
+            </div>
+            <div class="data-card">
+              <div class="table-scroll">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Código</th>
+                      <th>Cliente</th>
+                      <th>Teléfono</th>
+                      <th class="num">Límite</th>
+                      <th class="num">Saldo</th>
+                      <th class="num">Disponible</th>
+                      <th>Estado</th>
+                      <th class="actions-col">Acciones</th>
+                    </tr>
+                  </thead>
+                  <tbody id="customer-body"></tbody>
+                </table>
+              </div>
+              <div id="customer-empty" class="empty-state empty-state-small" hidden>
+                <h3>Sin clientes</h3>
+                <p>Agrega un cliente para registrar ventas a crédito y abonos.</p>
+              </div>
+              <div class="table-footer">
+                <span id="customer-summary" class="muted"></span>
+                <span class="muted">Los saldos solo cambian con ventas a crédito, abonos y cancelaciones.</span>
               </div>
             </div>
           </section>
@@ -374,11 +479,12 @@
                   <label class="field">Stock bajo predeterminado
                     <input id="setting-low-stock" type="number" min="0" step="1" required>
                   </label>
-                  <div class="form-section-heading field-wide">
+                  <div class="form-section-heading field-wide" hidden>
                     <p class="eyebrow">Facturación Panamá</p>
                     <h3>Perfil fiscal DGI</h3>
                     <p class="muted small">Estos datos preparan un borrador para tu Proveedor de Autorización Calificado (PAC). Punto Libre todavía no firma XML ni envía facturas a la DGI.</p>
                   </div>
+                  <div hidden>
                   <label class="field field-wide">Razón social legal
                     <input id="setting-legal-name" type="text" maxlength="200" autocomplete="off">
                   </label>
@@ -421,6 +527,7 @@
                   <label class="field field-wide">Endpoint del PAC
                     <input id="setting-dgi-pac-endpoint" type="url" maxlength="300" placeholder="https://…" autocomplete="off">
                   </label>
+                  </div>
                 </div>
                 <label class="switch-row">
                   <input id="setting-negative-stock" type="checkbox">
@@ -429,7 +536,7 @@
                     <small>Úsalo solo si vendes antes de registrar la mercancía. Los ajustes manuales siempre evitan negativos.</small>
                   </span>
                 </label>
-                <label class="switch-row">
+                <label class="switch-row" hidden>
                   <input id="setting-dgi-cert-ready" type="checkbox">
                   <span>
                     <strong>Certificado digital y credenciales del PAC listos</strong>
@@ -449,7 +556,7 @@
               </form>
 
               <div class="settings-side">
-                <section class="data-card side-card" id="fiscal-card">
+                <section class="data-card side-card" id="fiscal-card" hidden>
                   <div class="card-heading">
                     <div>
                       <p class="eyebrow">DGI / Panamá</p>
@@ -668,6 +775,111 @@
         <div class="modal-actions">
           <button type="button" class="btn btn-secondary" data-close>Cerrar</button>
           <button type="button" class="btn btn-primary" id="download-fiscal-draft">Descargar JSON</button>
+        </div>
+      </div>
+    </dialog>
+
+    <!-- CLIENTE -->
+    <dialog class="modal" id="customer-dialog" aria-labelledby="customer-modal-title">
+      <form id="customer-form" class="modal-card" novalidate>
+        <div class="modal-header">
+          <div>
+            <p class="eyebrow">Cuentas por cobrar</p>
+            <h2 id="customer-modal-title">Nuevo cliente</h2>
+          </div>
+          <button type="button" class="icon-button" data-close aria-label="Cerrar">×</button>
+        </div>
+        <input type="hidden" id="customer-id">
+        <div class="form-grid">
+          <label class="field">Código
+            <input id="customer-code" type="text" maxlength="30" autocomplete="off" placeholder="Automático si lo dejas vacío">
+          </label>
+          <label class="field">Teléfono
+            <input id="customer-phone" type="text" maxlength="40" autocomplete="off">
+          </label>
+          <label class="field field-wide">Nombre del cliente <span class="required">*</span>
+            <input id="customer-name" type="text" maxlength="120" autocomplete="off" required>
+          </label>
+          <label class="field field-wide">Dirección
+            <input id="customer-address" type="text" maxlength="160" autocomplete="off">
+          </label>
+          <label class="field">Límite de crédito
+            <span class="money-field"><span>$</span><input id="customer-limit" type="number" inputmode="decimal" min="0" step="0.01" value="0"></span>
+          </label>
+          <label class="field field-wide">Notas
+            <input id="customer-notes" type="text" maxlength="240" autocomplete="off">
+          </label>
+          <label class="field check-field" id="customer-active-field" hidden>
+            <input id="customer-active" type="checkbox"> Cliente activo (desmarca para archivar)
+          </label>
+        </div>
+        <p class="form-note">El saldo no se edita directamente: se calcula con ventas a crédito y abonos para conservar la trazabilidad.</p>
+        <div class="form-error" id="customer-form-error" role="alert" hidden></div>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-secondary" data-close>Cancelar</button>
+          <button type="submit" class="btn btn-primary" id="customer-submit">Guardar cliente</button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- ABONO A CRÉDITO -->
+    <dialog class="modal" id="credit-payment-dialog" aria-labelledby="credit-payment-title">
+      <form id="credit-payment-form" class="modal-card modal-card-small" novalidate>
+        <div class="modal-header">
+          <div>
+            <p class="eyebrow">Cuentas por cobrar</p>
+            <h2 id="credit-payment-title">Registrar abono</h2>
+          </div>
+          <button type="button" class="icon-button" data-close aria-label="Cerrar">×</button>
+        </div>
+        <input type="hidden" id="credit-payment-customer-id">
+        <div class="stock-product-box">
+          <strong id="credit-payment-customer-name"></strong>
+          <span class="muted">Saldo pendiente: <strong id="credit-payment-balance"></strong></span>
+        </div>
+        <div class="form-grid">
+          <label class="field">Importe del abono <span class="required">*</span>
+            <span class="money-field"><span>$</span><input id="credit-payment-amount" type="number" inputmode="decimal" min="0.01" step="0.01" required></span>
+          </label>
+          <label class="field">Forma de pago
+            <select id="credit-payment-method">
+              <option value="cash">Efectivo</option>
+              <option value="yappy">Yappy</option>
+              <option value="clave">Clave</option>
+              <option value="card">Tarjeta</option>
+              <option value="ach">ACH Directo</option>
+              <option value="transfer">Transferencia</option>
+            </select>
+          </label>
+          <label class="field field-wide" id="credit-payment-reference-field" hidden>Referencia de confirmación
+            <input id="credit-payment-reference" type="text" maxlength="80" autocomplete="off">
+          </label>
+          <label class="field field-wide">Nota (opcional)
+            <input id="credit-payment-note" type="text" maxlength="240" autocomplete="off">
+          </label>
+        </div>
+        <div class="form-error" id="credit-payment-error" role="alert" hidden></div>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-secondary" data-close>Cancelar</button>
+          <button type="submit" class="btn btn-primary" id="credit-payment-submit">Registrar abono</button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- ESTADO DE CUENTA -->
+    <dialog class="modal modal-wide" id="customer-account-dialog" aria-labelledby="customer-account-title">
+      <div class="modal-card">
+        <div class="modal-header">
+          <div>
+            <p class="eyebrow">Cuentas por cobrar</p>
+            <h2 id="customer-account-title">Estado de cuenta</h2>
+          </div>
+          <button type="button" class="icon-button" data-close aria-label="Cerrar">×</button>
+        </div>
+        <div id="customer-account-body"></div>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-secondary" data-close>Cerrar</button>
+          <button type="button" class="btn btn-primary" id="account-pay-button">Registrar abono</button>
         </div>
       </div>
     </dialog>

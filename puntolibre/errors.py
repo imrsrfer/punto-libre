@@ -44,6 +44,11 @@ class InsufficientPaymentError(PuntoLibreError):
     status = 400
 
 
+class CreditLimitError(PuntoLibreError):
+    code = "credit_limit_exceeded"
+    status = 409
+
+
 class ImportValidationError(ValidationError):
     code = "import_validation_failed"
     status = 422

@@ -12,6 +12,7 @@ from typing import Any
 from .db import DEFAULT_SETTINGS, Database, utc_now
 from .errors import (
     ConflictError,
+    CreditLimitError,
     InsufficientPaymentError,
     InsufficientStockError,
     NotFoundError,
@@ -227,6 +228,235 @@ class POSService:
         except sqlite3.IntegrityError as exc:
             raise ConflictError("Ya existe una categoría con ese nombre.") from exc
         return {"id": category_id, "name": name, "product_count": 0}
+
+    # ---------------------------------------------------------------- customers
+    @staticmethod
+    def _customer_dict(row: sqlite3.Row) -> dict[str, Any]:
+        customer = dict(row)
+        customer["active"] = bool(customer["active"])
+        customer["available_credit_cents"] = max(
+            customer["credit_limit_cents"] - max(customer["balance_cents"], 0), 0
+        )
+        return customer
+
+    @staticmethod
+    def _customer_payload(data: Any, *, creating: bool) -> dict[str, Any]:
+        if not isinstance(data, dict):
+            raise ValidationError("El cliente debe ser un objeto.")
+        allowed = {
+            "code",
+            "name",
+            "phone",
+            "address",
+            "credit_limit_cents",
+            "notes",
+            "active",
+        }
+        unknown = set(data) - allowed
+        if unknown:
+            raise ValidationError("Hay campos de cliente desconocidos: " + ", ".join(sorted(unknown)))
+        values: dict[str, Any] = {}
+        if creating or "code" in data:
+            values["code"] = _text(
+                data.get("code", ""), "code", max_length=30, required=not creating
+            ).strip()
+        if creating or "name" in data:
+            values["name"] = _text(data.get("name"), "name", max_length=120)
+        if creating or "phone" in data:
+            values["phone"] = _text(
+                data.get("phone", ""), "phone", max_length=40, required=False
+            )
+        if creating or "address" in data:
+            values["address"] = _text(
+                data.get("address", ""), "address", max_length=160, required=False
+            )
+        if creating or "notes" in data:
+            values["notes"] = _text(
+                data.get("notes", ""), "notes", max_length=240, required=False
+            )
+        if creating or "credit_limit_cents" in data:
+            values["credit_limit_cents"] = _integer(
+                data.get("credit_limit_cents", 0),
+                "credit_limit_cents",
+                maximum=10**13,
+            )
+        if creating or "active" in data:
+            raw_active = data.get("active", True)
+            if isinstance(raw_active, bool):
+                values["active"] = raw_active
+            elif raw_active in (0, 1):
+                values["active"] = bool(raw_active)
+            else:
+                raise ValidationError("active debe ser verdadero o falso.")
+        if not creating and not values:
+            raise ValidationError("No hay cambios para guardar en el cliente.")
+        return values
+
+    @staticmethod
+    def _next_customer_code(conn: sqlite3.Connection) -> str:
+        number = conn.execute("SELECT COALESCE(MAX(id), 0) + 1 FROM customers").fetchone()[0]
+        while True:
+            code = f"C-{number:04d}"
+            if conn.execute("SELECT 1 FROM customers WHERE code = ?", (code,)).fetchone() is None:
+                return code
+            number += 1
+
+    def list_customers(
+        self, query: str = "", *, include_inactive: bool = False
+    ) -> list[dict[str, Any]]:
+        if not isinstance(query, str) or len(query) > 100:
+            raise ValidationError("La búsqueda de clientes debe ser texto de hasta 100 caracteres.")
+        sql = "SELECT * FROM customers WHERE 1 = 1 "
+        params: list[Any] = []
+        if query.strip():
+            pattern = _like_pattern(query.strip())
+            sql += (
+                "AND (code LIKE ? ESCAPE '\\' OR name LIKE ? ESCAPE '\\' "
+                "OR phone LIKE ? ESCAPE '\\') "
+            )
+            params.extend([pattern, pattern, pattern])
+        if not include_inactive:
+            sql += "AND active = 1 "
+        sql += "ORDER BY active DESC, name COLLATE NOCASE, id"
+        with self.db.read() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        return [self._customer_dict(row) for row in rows]
+
+    def get_customer(self, customer_id: int) -> dict[str, Any]:
+        with self.db.read() as conn:
+            row = conn.execute("SELECT * FROM customers WHERE id = ?", (customer_id,)).fetchone()
+        if row is None:
+            raise NotFoundError("El cliente no existe.")
+        return self._customer_dict(row)
+
+    def create_customer(self, data: dict[str, Any]) -> dict[str, Any]:
+        values = self._customer_payload(data, creating=True)
+        now = self.clock()
+        with self.db.transaction() as conn:
+            code = values["code"] or self._next_customer_code(conn)
+            if conn.execute("SELECT 1 FROM customers WHERE code = ?", (code,)).fetchone():
+                raise ConflictError(f"Ya existe un cliente con el código {code}.")
+            cursor = conn.execute(
+                "INSERT INTO customers(code, name, phone, address, credit_limit_cents, "
+                "balance_cents, notes, active, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?)",
+                (
+                    code,
+                    values["name"],
+                    values["phone"],
+                    values["address"],
+                    values["credit_limit_cents"],
+                    values["notes"],
+                    int(values["active"]),
+                    now,
+                    now,
+                ),
+            )
+            customer_id = cursor.lastrowid
+        return self.get_customer(customer_id)
+
+    def update_customer(self, customer_id: int, data: dict[str, Any]) -> dict[str, Any]:
+        values = self._customer_payload(data, creating=False)
+        now = self.clock()
+        with self.db.transaction() as conn:
+            existing = conn.execute(
+                "SELECT * FROM customers WHERE id = ?", (customer_id,)
+            ).fetchone()
+            if existing is None:
+                raise NotFoundError("El cliente no existe.")
+            if "code" in values:
+                duplicate = conn.execute(
+                    "SELECT 1 FROM customers WHERE code = ? AND id <> ?",
+                    (values["code"], customer_id),
+                ).fetchone()
+                if duplicate:
+                    raise ConflictError(f"Ya existe un cliente con el código {values['code']}.")
+            assignments = ", ".join(f"{column} = ?" for column in values)
+            params = list(values.values()) + [now, customer_id]
+            conn.execute(
+                f"UPDATE customers SET {assignments}, updated_at = ? WHERE id = ?", params
+            )
+        return self.get_customer(customer_id)
+
+    def get_customer_account(self, customer_id: int) -> dict[str, Any]:
+        customer = self.get_customer(customer_id)
+        with self.db.read() as conn:
+            movements = conn.execute(
+                "SELECT * FROM customer_account_movements WHERE customer_id = ? "
+                "ORDER BY created_at DESC, id DESC LIMIT 1000",
+                (customer_id,),
+            ).fetchall()
+        return {"customer": customer, "movements": [dict(row) for row in movements]}
+
+    def record_credit_payment(self, customer_id: int, data: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(data, dict):
+            raise ValidationError("El abono debe ser un objeto.")
+        unknown = set(data) - {"amount_cents", "method", "reference", "note"}
+        if unknown:
+            raise ValidationError("Hay campos de abono desconocidos: " + ", ".join(sorted(unknown)))
+        amount = _integer(data.get("amount_cents"), "amount_cents", maximum=10**13)
+        if amount < 1:
+            raise ValidationError("El abono debe ser mayor que cero.")
+        method = data.get("method", "cash")
+        if method not in PAYMENT_METHODS or method == "credit":
+            raise ValidationError("El abono debe usar efectivo, tarjeta, Clave, Yappy, ACH o transferencia.")
+        note = _text(data.get("note", ""), "note", max_length=240, required=False)
+        capture = self.payment_gateway.capture(
+            method=method, total_cents=amount, reference=data.get("reference")
+        )
+        now = self.clock()
+        with self.db.transaction() as conn:
+            customer = conn.execute(
+                "SELECT * FROM customers WHERE id = ?", (customer_id,)
+            ).fetchone()
+            if customer is None:
+                raise NotFoundError("El cliente no existe.")
+            balance = customer["balance_cents"]
+            if balance <= 0:
+                raise ValidationError("El cliente no tiene saldo pendiente por cobrar.")
+            if amount > balance:
+                raise ValidationError(
+                    "El abono no puede ser mayor que el saldo pendiente.",
+                    details={"balance_cents": balance, "amount_cents": amount},
+                )
+            if capture.reference and method in DUPLICATE_CHECKED_RAILS:
+                duplicate = conn.execute(
+                    "SELECT s.folio FROM sale_payments sp JOIN sales s ON s.id = sp.sale_id "
+                    "WHERE sp.method = ? AND sp.reference = ? COLLATE NOCASE LIMIT 1",
+                    (method, capture.reference),
+                ).fetchone()
+                if duplicate is None:
+                    duplicate = conn.execute(
+                        "SELECT 'abono' AS folio FROM credit_payments "
+                        "WHERE method = ? AND reference = ? COLLATE NOCASE LIMIT 1",
+                        (method, capture.reference),
+                    ).fetchone()
+                if duplicate is not None:
+                    raise ConflictError(
+                        f"La referencia {capture.reference} ya está registrada en {duplicate['folio']}.",
+                        code="duplicate_payment_reference",
+                    )
+            new_balance = balance - amount
+            cursor = conn.execute(
+                "INSERT INTO credit_payments(customer_id, amount_cents, method, reference, note, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (customer_id, amount, capture.method, capture.reference, note, now),
+            )
+            payment_id = cursor.lastrowid
+            conn.execute(
+                "UPDATE customers SET balance_cents = ?, updated_at = ? WHERE id = ?",
+                (new_balance, now, customer_id),
+            )
+            conn.execute(
+                "INSERT INTO customer_account_movements(customer_id, kind, amount_cents, "
+                "balance_after_cents, credit_payment_id, note, created_at) "
+                "VALUES (?, 'payment', ?, ?, ?, ?, ?)",
+                (customer_id, -amount, new_balance, payment_id, note, now),
+            )
+            payment = conn.execute(
+                "SELECT * FROM credit_payments WHERE id = ?", (payment_id,)
+            ).fetchone()
+        return {"payment": dict(payment), "customer": self.get_customer(customer_id)}
 
     # ------------------------------------------------------------------ products
     @staticmethod
@@ -512,15 +742,139 @@ class POSService:
                 raise ValidationError("La cantidad total de un producto es demasiado grande.")
         return list(quantities.items())
 
+    def _prepare_sale_payments(
+        self, data: dict[str, Any], total: int
+    ) -> list[dict[str, Any]]:
+        """Normalize one or more tenders into captured payment lines.
+
+        A sale can combine rails (for example cash + Yappy + store credit).
+        Each line records the amount applied to the ticket; a cash line also
+        records how much cash was tendered so the sale-level change is correct.
+        """
+
+        raw = data.get("payments")
+        entries: list[dict[str, Any]] = []
+        if raw is None:
+            method = data.get("payment_method")
+            if method not in PAYMENT_METHODS:
+                raise ValidationError(
+                    "El método de pago debe ser cash, card, clave, yappy, ach, transfer o credit."
+                )
+            if total == 0:
+                return []
+            if method == "cash":
+                tendered = _integer(data.get("paid_cents"), "paid_cents", maximum=10**13)
+                if tendered < total:
+                    raise InsufficientPaymentError(
+                        "El efectivo recibido no cubre el total.",
+                        details={"total_cents": total, "paid_cents": tendered},
+                    )
+                entries.append(
+                    {
+                        "method": "cash",
+                        "amount_cents": total,
+                        "tendered_cents": tendered,
+                        "reference": None,
+                    }
+                )
+            elif method == "credit":
+                entries.append(
+                    {
+                        "method": "credit",
+                        "amount_cents": total,
+                        "tendered_cents": total,
+                        "reference": None,
+                    }
+                )
+            else:
+                entries.append(
+                    {
+                        "method": method,
+                        "amount_cents": total,
+                        "tendered_cents": total,
+                        "reference": data.get("payment_reference"),
+                    }
+                )
+        else:
+            if not isinstance(raw, list) or not 1 <= len(raw) <= 10:
+                raise ValidationError("La venta debe tener entre 1 y 10 líneas de pago.")
+            if total == 0:
+                raise ValidationError("Una venta sin total no necesita líneas de pago.")
+            seen: set[str] = set()
+            for index, item in enumerate(raw, start=1):
+                if not isinstance(item, dict):
+                    raise ValidationError(f"La línea de pago {index} no es válida.")
+                unknown = set(item) - {
+                    "method",
+                    "amount_cents",
+                    "tendered_cents",
+                    "reference",
+                }
+                if unknown:
+                    raise ValidationError(
+                        f"La línea de pago {index} tiene campos desconocidos: "
+                        + ", ".join(sorted(unknown))
+                    )
+                method = item.get("method")
+                if method not in PAYMENT_METHODS:
+                    raise ValidationError(f"La línea de pago {index} tiene un método inválido.")
+                if method in seen:
+                    raise ValidationError(
+                        f"Usa una sola línea por método de pago; {method} está repetido."
+                    )
+                seen.add(method)
+                amount = _integer(
+                    item.get("amount_cents"),
+                    f"amount_cents de la línea de pago {index}",
+                    maximum=10**13,
+                )
+                if amount < 1:
+                    raise ValidationError(
+                        f"El importe de la línea de pago {index} debe ser mayor que cero."
+                    )
+                if method == "cash":
+                    tendered = _integer(
+                        item.get("tendered_cents", amount),
+                        f"tendered_cents de la línea de pago {index}",
+                        maximum=10**13,
+                    )
+                    if tendered < amount:
+                        raise InsufficientPaymentError(
+                            "El efectivo recibido no cubre su porción del total.",
+                            details={"cash_due_cents": amount, "cash_tendered_cents": tendered},
+                        )
+                else:
+                    tendered = amount
+                entries.append(
+                    {
+                        "method": method,
+                        "amount_cents": amount,
+                        "tendered_cents": tendered,
+                        "reference": item.get("reference"),
+                    }
+                )
+            applied = sum(entry["amount_cents"] for entry in entries)
+            if applied != total:
+                raise ValidationError(
+                    "La suma de las formas de pago debe ser igual al total.",
+                    details={"total_cents": total, "applied_cents": applied},
+                    code="payment_total_mismatch",
+                )
+
+        captured: list[dict[str, Any]] = []
+        for entry in entries:
+            capture = self.payment_gateway.capture(
+                method=entry["method"],
+                total_cents=entry["amount_cents"],
+                reference=entry["reference"],
+            )
+            captured.append({**entry, "method": capture.method, "reference": capture.reference})
+        return captured
+
     def create_sale(self, data: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(data, dict):
             raise ValidationError("La venta debe ser un objeto.")
         items = self._validate_sale_items(data.get("items"))
-        payment = data.get("payment_method")
-        if payment not in PAYMENT_METHODS:
-            raise ValidationError(
-                "El método de pago debe ser cash, card, clave, yappy, ach o transfer."
-            )
         discount = _integer(data.get("discount_cents", 0), "discount_cents", maximum=10**13)
         settings = self.get_settings()
         now = self.clock()
@@ -591,45 +945,102 @@ class POSService:
                     details={"subtotal_cents": subtotal, "discount_cents": discount},
                 )
             total = subtotal - discount
-            if payment == "cash":
-                paid = _integer(data.get("paid_cents"), "paid_cents", maximum=10**13)
-                if paid < total:
-                    raise InsufficientPaymentError(
-                        "El efectivo recibido no cubre el total.",
-                        details={"total_cents": total, "paid_cents": paid},
-                    )
-                change = paid - total
-            else:
-                paid = total
-                change = 0
-            capture = self.payment_gateway.capture(
-                method=payment,
-                total_cents=total,
-                reference=data.get("payment_reference"),
+            entries = self._prepare_sale_payments(data, total)
+            credit_total = sum(
+                entry["amount_cents"] for entry in entries if entry["method"] == "credit"
             )
+            if total > 0:
+                cash_tendered = sum(
+                    entry["tendered_cents"] for entry in entries if entry["method"] == "cash"
+                )
+                cash_applied = sum(
+                    entry["amount_cents"] for entry in entries if entry["method"] == "cash"
+                )
+                change = cash_tendered - cash_applied
+                paid = (
+                    sum(
+                        entry["amount_cents"]
+                        for entry in entries
+                        if entry["method"] != "credit"
+                    )
+                    + change
+                )
+            else:
+                legacy_payment = data.get("payment_method") or "cash"
+                if legacy_payment == "cash":
+                    paid = _integer(data.get("paid_cents", 0), "paid_cents", maximum=10**13)
+                else:
+                    paid = 0
+                change = paid if legacy_payment == "cash" else 0
+
+            customer_id = data.get("customer_id")
+            customer = None
+            new_balance = None
+            if customer_id is not None:
+                if isinstance(customer_id, bool) or not isinstance(customer_id, int):
+                    raise ValidationError("customer_id debe ser un entero.")
+                customer = conn.execute(
+                    "SELECT * FROM customers WHERE id = ?", (customer_id,)
+                ).fetchone()
+                if customer is None:
+                    raise NotFoundError(
+                        "El cliente seleccionado no existe.", code="customer_not_found"
+                    )
+                if not customer["active"]:
+                    raise ConflictError(
+                        "El cliente seleccionado está inactivo.", code="customer_inactive"
+                    )
+            if credit_total > 0:
+                if customer is None:
+                    raise ValidationError(
+                        "Selecciona un cliente para cobrar a crédito.",
+                        code="customer_required",
+                    )
+                new_balance = customer["balance_cents"] + credit_total
+                if new_balance > customer["credit_limit_cents"]:
+                    raise CreditLimitError(
+                        "El cliente no tiene crédito suficiente para esta venta.",
+                        details={
+                            "customer_id": customer["id"],
+                            "balance_cents": customer["balance_cents"],
+                            "credit_limit_cents": customer["credit_limit_cents"],
+                            "sale_credit_cents": credit_total,
+                        },
+                    )
             # Manual capture is local. A live network gateway must not be placed
             # inside this write transaction: use a pending intent/idempotency key
             # and capture outside SQLite, then finalize and reconcile.
-            if capture.reference and payment in DUPLICATE_CHECKED_RAILS:
-                duplicate = conn.execute(
-                    "SELECT folio FROM sales WHERE payment_rail = ? "
-                    "AND payment_reference = ? COLLATE NOCASE LIMIT 1",
-                    (payment, capture.reference),
-                ).fetchone()
-                if duplicate is not None:
-                    raise ConflictError(
-                        f"La referencia {capture.reference} ya está registrada en la venta {duplicate['folio']}.",
-                        code="duplicate_payment_reference",
-                    )
+            for entry in entries:
+                if entry["reference"] and entry["method"] in DUPLICATE_CHECKED_RAILS:
+                    duplicate = conn.execute(
+                        "SELECT s.folio FROM sale_payments sp JOIN sales s ON s.id = sp.sale_id "
+                        "WHERE sp.method = ? AND sp.reference = ? COLLATE NOCASE LIMIT 1",
+                        (entry["method"], entry["reference"]),
+                    ).fetchone()
+                    if duplicate is not None:
+                        raise ConflictError(
+                            f"La referencia {entry['reference']} ya está registrada en la venta {duplicate['folio']}.",
+                            code="duplicate_payment_reference",
+                        )
             next_id = conn.execute(
                 "SELECT COALESCE(MAX(id), 0) + 1 FROM sales"
             ).fetchone()[0]
             folio = f"V-{next_id:06d}"
+            if entries:
+                primary_method = entries[0]["method"]
+                legacy_class = LEGACY_PAYMENT_CLASS[primary_method]
+                rail = primary_method if len(entries) == 1 else "mixed"
+                legacy_reference = entries[0]["reference"] if len(entries) == 1 else ""
+            else:
+                primary_method = data.get("payment_method") or "cash"
+                legacy_class = LEGACY_PAYMENT_CLASS[primary_method]
+                rail = primary_method
+                legacy_reference = data.get("payment_reference") or ""
             conn.execute(
                 "INSERT INTO sales(id, folio, created_at, subtotal_cents, discount_cents, "
                 "total_cents, paid_cents, change_cents, payment_method, payment_rail, "
-                "payment_reference, status) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'completed')",
+                "payment_reference, customer_id, status) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'completed')",
                 (
                     next_id,
                     folio,
@@ -639,11 +1050,25 @@ class POSService:
                     total,
                     paid,
                     change,
-                    LEGACY_PAYMENT_CLASS[payment],
-                    capture.method,
-                    capture.reference,
+                    legacy_class,
+                    rail,
+                    legacy_reference,
+                    customer_id,
                 ),
             )
+            for entry in entries:
+                conn.execute(
+                    "INSERT INTO sale_payments(sale_id, method, amount_cents, "
+                    "tendered_cents, reference, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                    (
+                        next_id,
+                        entry["method"],
+                        entry["amount_cents"],
+                        entry["tendered_cents"],
+                        entry["reference"],
+                        now,
+                    ),
+                )
             for line in lines:
                 conn.execute(
                     "INSERT INTO sale_items(sale_id, product_id, sku, name, unit_price_cents, "
@@ -678,6 +1103,25 @@ class POSService:
                         now,
                     ),
                 )
+            if credit_total > 0 and customer is not None:
+                assert new_balance is not None
+                conn.execute(
+                    "UPDATE customers SET balance_cents = ?, updated_at = ? WHERE id = ?",
+                    (new_balance, now, customer["id"]),
+                )
+                conn.execute(
+                    "INSERT INTO customer_account_movements(customer_id, kind, amount_cents, "
+                    "balance_after_cents, sale_id, note, created_at) "
+                    "VALUES (?, 'charge', ?, ?, ?, ?, ?)",
+                    (
+                        customer["id"],
+                        credit_total,
+                        new_balance,
+                        next_id,
+                        f"Venta {folio}",
+                        now,
+                    ),
+                )
         return self.get_sale(next_id)
 
     def _sale_base_query(self) -> str:
@@ -685,7 +1129,10 @@ class POSService:
             "SELECT s.*, COALESCE((SELECT SUM(si.quantity) FROM sale_items si "
             "WHERE si.sale_id = s.id), 0) AS units_count, "
             "COALESCE((SELECT COUNT(*) FROM sale_items si WHERE si.sale_id = s.id), 0) "
-            "AS line_count FROM sales s "
+            "AS line_count, "
+            "(SELECT c.name FROM customers c WHERE c.id = s.customer_id) AS customer_name, "
+            "(SELECT c.code FROM customers c WHERE c.id = s.customer_id) AS customer_code "
+            "FROM sales s "
         )
 
     @staticmethod
@@ -739,12 +1186,18 @@ class POSService:
                 "WHERE si.sale_id = ? ORDER BY si.id",
                 (sale_id,),
             ).fetchall()
+            payments = conn.execute(
+                "SELECT method, amount_cents, tendered_cents, reference "
+                "FROM sale_payments WHERE sale_id = ? ORDER BY id",
+                (sale_id,),
+            ).fetchall()
         sale = self._sale_dict(row)
         sale["items"] = []
         for item in items:
             entry = dict(item)
             entry["tax_assumed"] = bool(entry.get("tax_assumed", 0))
             sale["items"].append(entry)
+        sale["payments"] = [dict(payment) for payment in payments]
         sale["profit_cents"] = (
             sum(
                 (item["unit_price_cents"] - item["unit_cost_cents"]) * item["quantity"]
@@ -795,7 +1248,8 @@ class POSService:
         now = self.clock()
         with self.db.transaction() as conn:
             sale = conn.execute(
-                "SELECT id, folio, status FROM sales WHERE id = ?", (sale_id,)
+                "SELECT id, folio, status, total_cents, customer_id FROM sales WHERE id = ?",
+                (sale_id,),
             ).fetchone()
             if sale is None:
                 raise NotFoundError("La venta no existe.")
@@ -826,6 +1280,35 @@ class POSService:
                 "WHERE id = ?",
                 (now, reason, sale_id),
             )
+            credit_total = conn.execute(
+                "SELECT COALESCE(SUM(amount_cents), 0) FROM sale_payments "
+                "WHERE sale_id = ? AND method = 'credit'",
+                (sale_id,),
+            ).fetchone()[0]
+            if credit_total > 0 and sale["customer_id"] is not None:
+                customer = conn.execute(
+                    "SELECT id, balance_cents FROM customers WHERE id = ?",
+                    (sale["customer_id"],),
+                ).fetchone()
+                if customer is not None:
+                    new_balance = customer["balance_cents"] - credit_total
+                    conn.execute(
+                        "UPDATE customers SET balance_cents = ?, updated_at = ? WHERE id = ?",
+                        (new_balance, now, customer["id"]),
+                    )
+                    conn.execute(
+                        "INSERT INTO customer_account_movements(customer_id, kind, amount_cents, "
+                        "balance_after_cents, sale_id, note, created_at) "
+                        "VALUES (?, 'charge_reversal', ?, ?, ?, ?, ?)",
+                        (
+                            customer["id"],
+                            -credit_total,
+                            new_balance,
+                            sale_id,
+                            f"Cancelación venta {sale['folio']}: {reason}",
+                            now,
+                        ),
+                    )
         return self.get_sale(sale_id)
 
     # ------------------------------------------------------------------- reports
@@ -860,13 +1343,12 @@ class POSService:
                 "AS profit_cents FROM sales s " + where,
                 (from_date, to_date),
             ).fetchone()
-            payment_expr = (
-                "CASE WHEN s.payment_rail <> '' THEN s.payment_rail ELSE s.payment_method END"
-            )
             by_payment = conn.execute(
-                f"SELECT {payment_expr} AS payment_method, COUNT(*) AS tickets, "
-                "COALESCE(SUM(s.total_cents), 0) AS total_cents "
-                "FROM sales s " + where + f" GROUP BY {payment_expr}",
+                "SELECT sp.method AS payment_method, COUNT(*) AS tickets, "
+                "COALESCE(SUM(sp.amount_cents), 0) AS total_cents "
+                "FROM sale_payments sp JOIN sales s ON s.id = sp.sale_id "
+                + where
+                + " GROUP BY sp.method",
                 (from_date, to_date),
             ).fetchall()
             top_rows = conn.execute(

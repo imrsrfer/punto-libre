@@ -2,29 +2,32 @@
 
 Un punto de venta pequeño, local y de código abierto para abarrotes y tiendas de barrio, ahora **preparado para Panamá**. La terminal, el navegador y la base de datos viven en la misma computadora: no hay cuentas, nube, telemetría ni cobros automáticos a terceros.
 
-> **Origen y alcance.** La instalación `C:\Program Files (x86)\AbarrotesPDV` corresponde a **Eleventa® Punto de Venta MonoCaja**, de BAMBU CODE, S.A.P.I. de C.V. El operador de este proyecto indicó que conversó con el proveedor para adaptar sus módulos al mercado panameño. Este repositorio es una implementación independiente y original bajo licencia MIT: **no contiene código, binarios, diseños, logotipos ni bases de datos del proveedor**. Si se incorporan módulos autorizados del proveedor, deben conservar sus avisos y contar con autorización escrita. Consulta [Procedencia](docs/FINDINGS.md).
+> **Origen y alcance.** La referencia funcional actual es **Eleventa® Punto de Venta MonoCaja v5.50.5.25** (`C:\Program Files (x86)\AbarrotesPDV`), de BAMBU CODE, S.A.P.I. de C.V. La base comercial real del negocio sigue en la instalación anterior v2.12. Este repositorio es una implementación independiente y original bajo licencia MIT: **no contiene código, binarios, diseños, logotipos ni bases de datos del proveedor**. El [mapa de paridad v5](docs/PARIDAD-V5.md) usa el esquema y la configuración observados para priorizar los módulos faltantes. Si se incorporan módulos autorizados del proveedor, deben conservar sus avisos y contar con autorización escrita. Consulta [Procedencia](docs/FINDINGS.md).
 
 ## Estado
 
-Esta es la versión **0.2.1**, una base funcional para una sola caja y un solo negocio en Panamá. Sirve para cobrar, llevar inventario y preparar datos para pagos locales y facturación electrónica, pero **todavía no es una solución certificada por la DGI ni un reemplazo completo de un sistema comercial**. La lista de brechas está más abajo y es deliberadamente explícita.
+Esta es la versión **0.3.0**, una base funcional para una sola caja y un solo negocio en Panamá. Agrega **cuentas de clientes, ventas a crédito, abonos y pagos mixtos**, además de la caja, inventario y reportes existentes. **Todavía no es un reemplazo completo de Eleventa v5**: el [mapa de paridad](docs/PARIDAD-V5.md) enumera qué módulos están cubiertos y cuáles siguen pendientes.
+
+La facturación electrónica DGI queda **fuera de este proyecto**: el operador ya utiliza un programa autorizado aparte para esa obligación. La interfaz de borrador DGI de versiones anteriores quedó retirada de la pantalla; las rutas heredadas permanecen dormidas por compatibilidad de API y no son parte del flujo de venta.
 
 ## Lo que ya hace
 
 - **Caja:** búsqueda por nombre o código de barras/SKU, lector de código que termina con Enter, tarjetas de producto, carrito con cantidades, descuento por ticket, cálculo de cambio y ticket imprimible de 80 mm.
-- **Pagos panameños:** efectivo, **Yappy**, **Clave**, tarjeta, **ACH Directo** y transferencia. Los cobros electrónicos se confirman en la app, terminal o banca del banco y se registra una referencia obligatoria por venta; el reporte separa cada riel y no permite reutilizar la misma referencia en Yappy, Clave, ACH o transferencia.
+- **Pagos panameños:** efectivo, **Yappy**, **Clave**, tarjeta, **ACH Directo**, transferencia y **crédito del cliente**. Los cobros electrónicos se confirman en la app, terminal o banca del banco y se registra una referencia obligatoria; el reporte separa cada riel y no permite reutilizar la misma referencia en Yappy, Clave, ACH o transferencia.
+- **Pagos mixtos:** un mismo ticket puede repartirse entre efectivo, rieles electrónicos y crédito. Se guarda el importe aplicado de cada forma de pago, la referencia de cada cobro electrónico, el efectivo recibido, el cambio y el cargo exacto a la cuenta del cliente.
+- **Clientes y cuentas por cobrar:** alta/edición/archivo de clientes con código, teléfono, dirección y límite de crédito; búsqueda; saldo pendiente y crédito disponible; venta a crédito bloqueada si no hay cupo; abonos en efectivo o por riel electrónico; y estado de cuenta con movimientos de cargo, abono y reverso por cancelación.
 - **Inventario con ITBMS:** alta y edición de productos y categorías, código de tratamiento de ITBMS (exento, 7%, 10% o 15%), existencia inicial, stock mínimo, alertas de stock bajo, archivado sin perder historial y ajustes manuales con motivo y nota.
 - **Auditoría de existencias:** cada venta, cancelación, carga inicial, importación y ajuste genera un movimiento. La existencia no se puede cambiar desde la edición normal del producto.
 - **Historial:** ventas por periodo y estado, detalle con precios y costos congelados al momento de la venta, cancelación con reposición de inventario y protección contra doble cancelación.
 - **Reportes:** ventas completadas, tickets, ticket promedio, descuentos, ganancia bruta estimada, reparto por forma de pago y productos más vendidos.
 - **Importación/exportación CSV:** carga masiva y actualización por SKU con validación atómica; exportación compatible con Excel.
-- **Ajustes y respaldo:** datos del negocio para el ticket, perfil fiscal de Panamá (RUC/DV, razón social, sucursal, punto de facturación, ubicación DGI y PAC), política de stock negativo solo para ventas y respaldo consistente mediante la API de respaldo de SQLite.
-- **Preparación DGI/PAC:** lista de verificación fiscal, borrador JSON por venta con desglose de base e ITBMS, referencia de pago y datos del emisor, y descarga del borrador para alimentar un adaptador PAC.
-- **Base de datos actualizable:** la versión 0.2.1 migra automáticamente bases 0.1/0.2 sin perder ventas, agrega los campos fiscales y de pago nuevos y marca los productos e históricos anteriores como **ITBMS por revisar**. El borrador PAC no inventa una tasa para esas ventas hasta que se revise la clasificación.
+- **Ajustes y respaldo:** datos del negocio para el ticket, clasificación de ITBMS por producto, política de stock negativo solo para ventas y respaldo consistente mediante la API de respaldo de SQLite.
+- **Base de datos actualizable:** la versión 0.3.0 migra automáticamente bases 0.1–0.3 sin perder ventas. Crea las cuentas de clientes, abonos y movimientos de cuenta; normaliza el desglose de pagos de ventas históricas; y conserva la clasificación de ITBMS por revisar de los productos migrados.
 - **Interfaz adaptable:** escritorio y móvil, sin recursos remotos ni fuentes externas.
 
 ## Lo que todavía no hace
 
-No implementa todavía una conexión viva con Yappy, Clave, ACH ni terminales: los pagos se cobran y confirman fuera de Punto Libre y aquí se registra la referencia. No genera XML oficial de Factura Electrónica, no firma digitalmente, no calcula CUFE ni envía nada a la DGI o a un PAC; el borrador JSON es solo la frontera de integración. Tampoco incluye cancelación fiscal, notas de crédito/débito, contabilidad, corte de caja por turnos, usuarios y permisos, clientes con crédito, proveedores y órdenes de compra, devoluciones parciales, venta a granel con báscula, múltiples cajas o sucursales, impresión de etiquetas, lector serial ni respaldo en la nube. **La ganancia bruta es una estimación administrativa y no un reporte fiscal.**
+No implementa todavía una conexión viva con Yappy, Clave, ACH ni terminales: los pagos se cobran y confirman fuera de Punto Libre y aquí se registra la referencia. No incluye facturación electrónica DGI ni PAC. Tampoco incluye todavía corte de caja por turnos, usuarios y permisos, proveedores y órdenes de compra, devoluciones parciales, apartados, promociones por cantidad, venta a granel con báscula, múltiples cajas o sucursales, impresión de etiquetas, lector serial ni respaldo en la nube. **La ganancia bruta es una estimación administrativa y no un reporte fiscal.**
 
 Para una operación real conviene mantener el sistema anterior mientras se valida un piloto y completar la integración con tu PAC y adquirente. No se debe dejar de cumplir una obligación fiscal por usar esta versión.
 
@@ -62,7 +65,7 @@ node --check web\app.js
 python app.py fiscal-check --db .runtime\demo.db
 ```
 
-La suite actual tiene 52 pruebas: reglas de negocio, importación CSV, consistencia del respaldo, recorridos HTTP reales con protecciones de origen, métodos y rutas estáticas, métodos de pago panameños, referencias duplicadas, entradas JSON inválidas, verificación del hash IPN documentado por Yappy, cálculo de ITBMS, borrador fiscal y migración de una base 0.1. Consulta [Arquitectura y pruebas](docs/ARCHITECTURE.md).
+La suite actual tiene 61 pruebas: reglas de negocio, importación CSV, consistencia del respaldo, recorridos HTTP reales con protecciones de origen, métodos y rutas estáticas, métodos de pago panameños, referencias duplicadas, entradas JSON inválidas, verificación del hash IPN documentado por Yappy, cálculo de ITBMS, migración de una base 0.1 y **clientes, límites de crédito, abonos, pagos mixtos, cancelaciones y migración del desglose de pagos v3→v4**. Consulta [Arquitectura y pruebas](docs/ARCHITECTURE.md).
 
 Opcionalmente, una prueba de humo de la interfaz ejecuta el HTML y el JavaScript reales en `jsdom` contra el servidor local (no evalúa diseño visual). Requiere Node.js y `npm install` una sola vez:
 
@@ -101,7 +104,7 @@ La exportación incluye productos archivados y una columna `activo`; la importac
 - **No hay inicio de sesión ni separación de cajeros.** El servidor está diseñado para una sola estación de confianza y rechaza nombres de host que no sean de loopback. No lo publiques detrás de un proxy, en LAN o en Internet.
 - Las peticiones que modifican datos se rechazan si un navegador declara un origen externo o `Sec-Fetch-Site: cross-site`. Las respuestas llevan CSP estricta, `nosniff`, `no-referrer` y bloqueo de iframes.
 - Haz respaldos con **Ajustes → Crear respaldo ahora** o con `python app.py backup --db RUTA`. Copia los respaldos a otro medio; un respaldo en el mismo disco no protege contra una falla del disco.
-- La aplicación no envía datos a ningún servidor. No incluye analítica, actualizador automático, llamadas a pasarelas de pago ni envío de documentos a la DGI. Las referencias de pago y el borrador fiscal se guardan localmente.
+- La aplicación no envía datos a ningún servidor. No incluye analítica, actualizador automático ni llamadas a pasarelas de pago. Las referencias de pago y los abonos se guardan localmente.
 
 Lee [SECURITY.md](SECURITY.md) antes de exponer datos de un negocio real.
 
@@ -114,7 +117,8 @@ No contribuyas con recursos o código de terceros sin derecho a hacerlo. Los mó
 ## Documentación
 
 - [Hallazgos de procedencia](docs/FINDINGS.md): qué es la instalación original y cómo se mantiene separada del código MIT.
-- [Pagos y DGI en Panamá](docs/PANAMA.md): alcance real de Yappy, Clave, ACH y del borrador PAC, con fuentes oficiales y próximos pasos.
+- [Mapa de paridad con Eleventa v5](docs/PARIDAD-V5.md): módulos observados en la referencia, qué cubre Punto Libre 0.3.0 y qué falta por fase.
+- [Pagos en Panamá](docs/PANAMA.md): alcance real de Yappy, Clave y ACH, con fuentes y próximos pasos.
 - [Migración desde Eleventa](docs/MIGRATION.md): cómo exportar y revisar productos sin tocar la base original.
 - [Arquitectura, API y pruebas](docs/ARCHITECTURE.md): cómo está armado y qué se verificó.
 - [Borrador de solicitud al proveedor](docs/VENDOR-SOURCE-REQUEST.md): carta en español para pedir una liberación autorizada si el objetivo real es abrir el producto original.

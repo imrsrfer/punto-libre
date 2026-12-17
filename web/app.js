@@ -21,12 +21,19 @@ const state = {
   historySales: [],
   report: null,
   currentFiscalDraft: null,
+  customers: [],
+  customerQuery: "",
+  customerIncludeInactive: false,
+  posCustomerId: "",
+  currentCustomerAccount: null,
+  accountCustomerId: null,
 };
 
 const VIEW_META = {
   pos: { title: "Caja", eyebrow: "Punto de venta" },
   inventory: { title: "Inventario", eyebrow: "Productos y existencias" },
   history: { title: "Historial", eyebrow: "Ventas y tickets" },
+  customers: { title: "Clientes", eyebrow: "Cuentas por cobrar" },
   reports: { title: "Reportes", eyebrow: "Números del negocio" },
   settings: { title: "Ajustes", eyebrow: "Configuración local" },
 };
@@ -39,8 +46,10 @@ const PAYMENT_LABELS = {
   card: "Tarjeta",
   ach: "ACH Directo",
   transfer: "Transferencia",
+  credit: "Crédito",
+  mixed: "Pago mixto",
 };
-const PAYMENT_ORDER = ["cash", "yappy", "clave", "card", "ach", "transfer"];
+const PAYMENT_ORDER = ["cash", "yappy", "clave", "card", "ach", "transfer", "credit"];
 const TAX_LABELS = { "00": "Exento", "01": "7%", "02": "10%", "03": "15%" };
 const PAYMENT_REFERENCE_HINTS = {
   card: {
@@ -279,6 +288,7 @@ async function init() {
     state.categories = bootstrap.categories;
     syncSettingsUi();
     await loadProducts();
+    await loadCustomers();
     renderSettingsForm();
     $("#app-loading").hidden = true;
     $("#app-content").hidden = false;
@@ -358,6 +368,8 @@ function showView(view) {
     renderInventory();
   } else if (view === "history") {
     loadHistory();
+  } else if (view === "customers") {
+    loadCustomers();
   } else if (view === "reports") {
     loadReport();
   } else if (view === "settings") {
@@ -518,11 +530,100 @@ function clearCart() {
   state.cart.clear();
   state.discountCents = 0;
   state.payment = "cash";
+  state.posCustomerId = "";
   $("#discount-input").value = "0";
   $("#cash-received").value = "";
   $("#payment-reference").value = "";
+  $("#sale-customer").value = "";
+  resetMixedPaymentFields();
   renderCart();
   renderPaymentSelection();
+}
+
+function selectedPosCustomer() {
+  if (!state.posCustomerId) return null;
+  return state.customers.find((customer) => String(customer.id) === String(state.posCustomerId)) || null;
+}
+
+const MIXED_PAYMENT_METHODS = ["cash", "yappy", "clave", "card", "ach", "transfer", "credit"];
+
+function resetMixedPaymentFields() {
+  for (const method of MIXED_PAYMENT_METHODS) {
+    $(`#mixed-${method}-amount`).value = "";
+    const reference = $(`#mixed-${method}-ref`);
+    if (reference) reference.value = "";
+  }
+  $("#mixed-cash-tendered").value = "";
+}
+
+function collectMixedPayments() {
+  const entries = [];
+  let applied = 0;
+  for (const method of MIXED_PAYMENT_METHODS) {
+    const raw = $(`#mixed-${method}-amount`).value.trim();
+    if (!raw) continue;
+    const amount = parseAmount(raw);
+    if (!amount || amount <= 0) throw new Error(`El importe de ${PAYMENT_LABELS[method]} debe ser mayor que cero.`);
+    let tendered = amount;
+    let reference;
+    if (method === "cash") {
+      const rawTendered = $("#mixed-cash-tendered").value.trim();
+      tendered = rawTendered ? parseAmount(rawTendered) : amount;
+      if (tendered === null || tendered < amount) {
+        throw new Error(`El efectivo recibido debe cubrir los ${money(amount)} aplicados en efectivo.`);
+      }
+    } else if (method !== "credit") {
+      reference = $(`#mixed-${method}-ref`).value.trim();
+      if (!reference) {
+        throw new Error(`Registra la referencia de ${PAYMENT_LABELS[method]} para el monto asignado.`);
+      }
+    }
+    entries.push({ method, amount_cents: amount, tendered_cents: tendered, reference });
+    applied += amount;
+  }
+  return { entries, applied };
+}
+
+function updateMixedSummary() {
+  if (!$("#mixed-panel")) return;
+  let applied = 0;
+  for (const method of MIXED_PAYMENT_METHODS) {
+    const raw = $(`#mixed-${method}-amount`).value.trim();
+    if (!raw) continue;
+    try {
+      const value = parseAmount(raw);
+      if (value && value > 0) applied += value;
+    } catch {
+      // Keep the running total informative while the cashier types.
+    }
+  }
+  const entries = cartEntries();
+  const subtotal = entries.reduce((sum, entry) => sum + entry.product.price_cents * entry.quantity, 0);
+  const total = Math.max(0, subtotal - Math.min(state.discountCents, subtotal));
+  $("#mixed-applied").textContent = money(applied);
+  const remaining = total - applied;
+  $("#mixed-remaining").textContent = remaining >= 0 ? money(remaining) : `Excede por ${money(-remaining)}`;
+}
+
+function renderPosCustomerSelect() {
+  const select = $("#sale-customer");
+  if (!select) return;
+  const previous = state.posCustomerId;
+  select.replaceChildren(h("option", { value: "" }, "Público general"));
+  for (const customer of state.customers.filter((item) => item.active)) {
+    select.appendChild(
+      h(
+        "option",
+        { value: String(customer.id) },
+        `${customer.code} · ${customer.name}${customer.balance_cents > 0 ? ` — saldo ${money(customer.balance_cents)}` : ""}`
+      )
+    );
+  }
+  const stillExists = state.customers.some(
+    (customer) => customer.active && String(customer.id) === String(previous)
+  );
+  state.posCustomerId = stillExists ? String(previous) : "";
+  select.value = state.posCustomerId;
 }
 
 function renderPaymentSelection() {
@@ -532,9 +633,13 @@ function renderPaymentSelection() {
     button.setAttribute("aria-pressed", active ? "true" : "false");
   });
   const isCash = state.payment === "cash";
+  const isCredit = state.payment === "credit";
+  const isMixed = state.payment === "mixed";
   $("#cash-panel").hidden = !isCash;
-  $("#electronic-payment-panel").hidden = isCash;
-  if (!isCash) {
+  $("#electronic-payment-panel").hidden = isCash || isCredit || isMixed;
+  $("#credit-panel").hidden = !isCredit;
+  $("#mixed-panel").hidden = !isMixed;
+  if (!isCash && !isCredit && !isMixed) {
     const copy = PAYMENT_REFERENCE_HINTS[state.payment] || {
       label: "Referencia de pago",
       placeholder: "Código de confirmación",
@@ -544,6 +649,29 @@ function renderPaymentSelection() {
     $("#payment-reference").placeholder = copy.placeholder;
     $("#payment-reference-hint").textContent = copy.hint;
   }
+  if (isCredit) {
+    const customer = selectedPosCustomer();
+    const entries = cartEntries();
+    const subtotal = entries.reduce((sum, entry) => sum + entry.product.price_cents * entry.quantity, 0);
+    const total = Math.max(0, subtotal - Math.min(state.discountCents, subtotal));
+    if (!customer) {
+      $("#credit-hint").textContent =
+        "Selecciona un cliente con línea de crédito para cobrar a crédito.";
+      $("#credit-current-balance").textContent = "—";
+      $("#credit-available").textContent = "—";
+    } else {
+      const available = customer.available_credit_cents;
+      const enough = total > 0 && total <= available;
+      $("#credit-hint").textContent = enough
+        ? `Se cargarán ${money(total)} a la cuenta de ${customer.name}.`
+        : customer.credit_limit_cents <= 0
+          ? `${customer.name} no tiene una línea de crédito configurada.`
+          : `Crédito insuficiente: esta venta necesita ${money(total)} y solo hay ${money(available)} disponible.`;
+      $("#credit-current-balance").textContent = money(customer.balance_cents);
+      $("#credit-available").textContent = money(available);
+    }
+  }
+  if (isMixed) updateMixedSummary();
 }
 
 function renderCart() {
@@ -641,6 +769,8 @@ function updateCartTotals() {
       changeEl.textContent = `Faltan ${money(total - paid)}`;
     }
   }
+  if (state.payment === "credit") renderPaymentSelection();
+  if (state.payment === "mixed") updateMixedSummary();
 }
 
 function handleSearchEnter() {
@@ -687,6 +817,9 @@ async function checkout() {
   const total = subtotal - state.discountCents;
   let paidCents = total;
   let paymentReference = "";
+  let mixedEntries = null;
+  const customer = selectedPosCustomer();
+  const customerId = customer ? customer.id : undefined;
   if (state.payment === "cash") {
     try {
       paidCents = parseAmount($("#cash-received").value);
@@ -701,6 +834,44 @@ async function checkout() {
     }
     if (paidCents < total) {
       toast(`Faltan ${money(total - paidCents)} para cubrir el total.`, "error");
+      return;
+    }
+  } else if (state.payment === "credit") {
+    if (!customer) {
+      toast("Selecciona un cliente para cobrar a crédito.", "error");
+      $("#sale-customer").focus();
+      return;
+    }
+    if (total > customer.available_credit_cents) {
+      toast(
+        customer.credit_limit_cents <= 0
+          ? `${customer.name} no tiene línea de crédito configurada.`
+          : `Crédito insuficiente. Disponible: ${money(customer.available_credit_cents)}; total: ${money(total)}.`,
+        "error"
+      );
+      return;
+    }
+  } else if (state.payment === "mixed") {
+    try {
+      const mixed = collectMixedPayments();
+      if (!mixed.entries.length) throw new Error("Asigna al menos una forma de pago al ticket.");
+      if (mixed.applied !== total) {
+        throw new Error(
+          `Las formas de pago suman ${money(mixed.applied)} y el total es ${money(total)}. Ajusta la diferencia.`
+        );
+      }
+      const creditLine = mixed.entries.find((entry) => entry.method === "credit");
+      if (creditLine) {
+        if (!customer) throw new Error("Selecciona un cliente para la porción a crédito.");
+        if (creditLine.amount_cents > customer.available_credit_cents) {
+          throw new Error(
+            `Crédito insuficiente. Disponible: ${money(customer.available_credit_cents)}; asignado: ${money(creditLine.amount_cents)}.`
+          );
+        }
+      }
+      mixedEntries = mixed.entries;
+    } catch (error) {
+      toast(error.message, "error");
       return;
     }
   } else {
@@ -718,25 +889,32 @@ async function checkout() {
   state.submittingSale = true;
   updateCartTotals();
   try {
+    const salePayload = mixedEntries
+      ? { items: entries.map((entry) => ({ product_id: entry.product.id, quantity: entry.quantity })), discount_cents: state.discountCents, payments: mixedEntries, customer_id: customerId }
+      : {
+          items: entries.map((entry) => ({ product_id: entry.product.id, quantity: entry.quantity })),
+          discount_cents: state.discountCents,
+          payment_method: state.payment,
+          paid_cents: state.payment === "cash" ? paidCents : undefined,
+          payment_reference: ["cash", "credit"].includes(state.payment) ? undefined : paymentReference,
+          customer_id: customerId,
+        };
     const sale = await api("/api/sales", {
       method: "POST",
-      body: {
-        items: entries.map((entry) => ({ product_id: entry.product.id, quantity: entry.quantity })),
-        discount_cents: state.discountCents,
-        payment_method: state.payment,
-        paid_cents: state.payment === "cash" ? paidCents : undefined,
-        payment_reference: state.payment === "cash" ? undefined : paymentReference,
-      },
+      body: salePayload,
     });
     state.cart.clear();
     state.discountCents = 0;
     state.payment = "cash";
+    state.posCustomerId = "";
     $("#discount-input").value = "0";
     $("#cash-received").value = "";
     $("#payment-reference").value = "";
+    $("#sale-customer").value = "";
+    resetMixedPaymentFields();
     state.submittingSale = false;
     renderCart();
-    await loadProducts();
+    await Promise.all([loadProducts(), loadCustomers()]);
     openSaleDialog(sale, true);
     toast(`Venta ${sale.folio} cobrada correctamente.`);
   } catch (error) {
@@ -744,12 +922,18 @@ async function checkout() {
     updateCartTotals();
     toast(error.message, "error");
     if (
-      ["insufficient_stock", "product_inactive", "product_not_found", "network_error"].includes(
-        error.code
-      )
+      [
+        "insufficient_stock",
+        "product_inactive",
+        "product_not_found",
+        "network_error",
+        "credit_limit_exceeded",
+        "customer_inactive",
+        "customer_not_found",
+      ].includes(error.code)
     ) {
       try {
-        await loadProducts();
+        await Promise.all([loadProducts(), loadCustomers()]);
       } catch {
         // The original error already explains what happened.
       }
@@ -1147,8 +1331,24 @@ function renderSaleDialog() {
   const container = $("#sale-detail-body");
   container.replaceChildren(buildReceipt(sale));
   $("#void-box").hidden = sale.status === "voided";
-  $("#fiscal-draft-button").hidden = sale.status === "voided";
+  // DGI drafting belongs to the operator's separate billing program; keep the
+  // legacy endpoint dormant and out of the sales workflow.
+  $("#fiscal-draft-button").hidden = true;
   $("#print-sale-button").textContent = "Imprimir ticket";
+}
+
+function paymentDescription(sale) {
+  const payments = Array.isArray(sale.payments) ? sale.payments : [];
+  if (sale.payment_method === "mixed" && payments.length) {
+    return payments
+      .map(
+        (payment) =>
+          `${PAYMENT_LABELS[payment.method] || payment.method} ${money(payment.amount_cents)}${payment.reference ? ` · Ref. ${payment.reference}` : ""}`
+      )
+      .join(" + ");
+  }
+  const label = PAYMENT_LABELS[sale.payment_method] || sale.payment_method;
+  return `${label}${sale.payment_reference ? ` · Ref. ${sale.payment_reference}` : ""}`;
 }
 
 function buildReceipt(sale) {
@@ -1163,13 +1363,12 @@ function buildReceipt(sale) {
       ? h("p", { text: `RUC: ${settings.store_tax_id}${settings.ruc_dv ? `-${settings.ruc_dv}` : ""}` })
       : null
   );
-  const paymentLabel = PAYMENT_LABELS[sale.payment_method] || sale.payment_method;
-  const paymentReference = sale.payment_reference ? ` · Ref. ${sale.payment_reference}` : "";
   const meta = h(
     "div",
     { class: "receipt-meta" },
     h("span", { text: formatDateTime(sale.created_at) }),
-    h("span", { text: `Pago: ${paymentLabel}${paymentReference}` })
+    sale.customer_name ? h("span", { text: `Cliente: ${sale.customer_name}` }) : null,
+    h("span", { text: `Pago: ${paymentDescription(sale)}` })
   );
   const table = h("table", { class: "receipt-items" });
   table.appendChild(
@@ -1206,7 +1405,7 @@ function buildReceipt(sale) {
   totals.appendChild(
     h("div", { class: "receipt-total-row is-grand" }, h("span", {}, "Total"), h("span", { text: money(sale.total_cents) }))
   );
-  if (sale.payment_method === "cash") {
+  if (sale.payment_method === "cash" || sale.change_cents > 0) {
     totals.appendChild(
       h("div", { class: "receipt-total-row" }, h("span", {}, "Recibido"), h("span", { text: money(sale.paid_cents) }))
     );
@@ -1285,8 +1484,8 @@ function buildPrintableReceipt(sale) {
   root.appendChild(h("hr"));
   root.appendChild(h("p", { text: `Folio: ${sale.folio}` }));
   root.appendChild(h("p", { text: `Fecha: ${formatDateTime(sale.created_at)}` }));
-  const printablePayment = `${PAYMENT_LABELS[sale.payment_method] || sale.payment_method}${sale.payment_reference ? ` · Ref. ${sale.payment_reference}` : ""}`;
-  root.appendChild(h("p", { text: `Pago: ${printablePayment}` }));
+  if (sale.customer_name) root.appendChild(h("p", { text: `Cliente: ${sale.customer_name}` }));
+  root.appendChild(h("p", { text: `Pago: ${paymentDescription(sale)}` }));
   root.appendChild(h("hr"));
   const table = h("table");
   table.appendChild(
@@ -1316,7 +1515,7 @@ function buildPrintableReceipt(sale) {
   root.appendChild(totalRow("Subtotal", money(sale.subtotal_cents)));
   if (sale.discount_cents) root.appendChild(totalRow("Descuento", `-${money(sale.discount_cents)}`));
   root.appendChild(totalRow("TOTAL", money(sale.total_cents), "print-total"));
-  if (sale.payment_method === "cash") {
+  if (sale.payment_method === "cash" || sale.change_cents > 0) {
     root.appendChild(totalRow("Recibido", money(sale.paid_cents)));
     root.appendChild(totalRow("Cambio", money(sale.change_cents)));
   }
@@ -1419,6 +1618,335 @@ async function refreshFiscalReadiness() {
   } catch (error) {
     container.replaceChildren(h("p", { class: "form-error", text: error.message }));
   }
+}
+
+// --------------------------------------------------------------- customers
+const CUSTOMER_MOVEMENT_LABELS = {
+  charge: "Cargo por venta",
+  payment: "Abono recibido",
+  charge_reversal: "Reverso por cancelación",
+  adjustment: "Ajuste de cuenta",
+};
+
+async function loadCustomers() {
+  const params = new URLSearchParams();
+  if (state.customerQuery) params.set("q", state.customerQuery);
+  if (state.customerIncludeInactive) params.set("include_inactive", "1");
+  try {
+    const data = await api(`/api/customers?${params.toString()}`);
+    state.customers = data.customers;
+    renderPosCustomerSelect();
+    renderCustomers();
+    renderPaymentSelection();
+  } catch (error) {
+    toast(error.message, "error");
+  }
+}
+
+function renderCustomers() {
+  const body = $("#customer-body");
+  if (!body) return;
+  body.replaceChildren();
+  const customers = state.customers;
+  for (const customer of customers) {
+    const inactive = !customer.active;
+    const actions = h("td", { class: "actions-col" });
+    actions.appendChild(
+      h(
+        "button",
+        { type: "button", class: "link-button", onclick: () => openCustomerAccount(customer.id) },
+        "Estado"
+      )
+    );
+    if (customer.balance_cents > 0) {
+      actions.appendChild(
+        h(
+          "button",
+          { type: "button", class: "link-button", onclick: () => openCreditPaymentDialog(customer.id) },
+          "Abonar"
+        )
+      );
+    }
+    actions.appendChild(
+      h(
+        "button",
+        { type: "button", class: "link-button", onclick: () => openCustomerDialog(customer) },
+        "Editar"
+      )
+    );
+    body.appendChild(
+      h(
+        "tr",
+        {},
+        h("td", { class: "sku-cell", text: customer.code }),
+        h(
+          "td",
+          {},
+          h("strong", { text: customer.name }),
+          customer.notes ? h("span", { class: "item-meta", text: customer.notes }) : null
+        ),
+        h("td", { text: customer.phone || "—" }),
+        h("td", { class: "num", text: money(customer.credit_limit_cents) }),
+        h(
+          "td",
+          { class: "num" },
+          h("strong", { text: money(customer.balance_cents) })
+        ),
+        h("td", { class: "num", text: money(customer.available_credit_cents) }),
+        h(
+          "td",
+          {},
+          h("span", {
+            class: `badge ${inactive ? "is-neutral" : customer.balance_cents > customer.credit_limit_cents ? "is-out" : ""}`,
+            text: inactive
+              ? "Inactivo"
+              : customer.balance_cents > customer.credit_limit_cents
+                ? "Sobre límite"
+                : "Activo",
+          })
+        ),
+        actions
+      )
+    );
+  }
+  $("#customer-empty").hidden = customers.length > 0;
+  const tableScroll = body.closest(".table-scroll");
+  if (tableScroll) tableScroll.hidden = customers.length === 0;
+  const active = customers.filter((customer) => customer.active);
+  const receivable = customers.reduce((sum, customer) => sum + Math.max(customer.balance_cents, 0), 0);
+  const available = active.reduce((sum, customer) => sum + customer.available_credit_cents, 0);
+  $("#customer-count").textContent = String(active.length);
+  $("#customer-receivable").textContent = money(receivable);
+  $("#customer-available").textContent = money(available);
+  $("#customer-summary").textContent = `${customers.length} cliente(s) en pantalla`;
+}
+
+function openCustomerDialog(customer = null) {
+  const editing = Boolean(customer);
+  $("#customer-modal-title").textContent = editing ? "Editar cliente" : "Nuevo cliente";
+  $("#customer-id").value = editing ? String(customer.id) : "";
+  $("#customer-code").value = editing ? customer.code : "";
+  $("#customer-name").value = editing ? customer.name : "";
+  $("#customer-phone").value = editing ? customer.phone : "";
+  $("#customer-address").value = editing ? customer.address : "";
+  $("#customer-limit").value = editing ? (customer.credit_limit_cents / 100).toFixed(2) : "0";
+  $("#customer-notes").value = editing ? customer.notes : "";
+  $("#customer-active").checked = editing ? customer.active : true;
+  $("#customer-active-field").hidden = !editing;
+  $("#customer-code").placeholder = editing ? "" : "Automático si lo dejas vacío";
+  setFormError("customer-form-error", "");
+  openDialog("customer-dialog");
+  window.setTimeout(() => $("#customer-name").focus(), 50);
+}
+
+async function submitCustomerForm(event) {
+  event.preventDefault();
+  const id = $("#customer-id").value;
+  const name = $("#customer-name").value.trim();
+  if (!name) {
+    setFormError("customer-form-error", "El nombre del cliente es obligatorio.");
+    return;
+  }
+  let limit;
+  try {
+    limit = parseAmount($("#customer-limit").value || "0");
+    if (limit === null || limit < 0) throw new Error("El límite de crédito no puede ser negativo.");
+  } catch (error) {
+    setFormError("customer-form-error", error.message);
+    return;
+  }
+  const payload = {
+    name,
+    phone: $("#customer-phone").value.trim(),
+    address: $("#customer-address").value.trim(),
+    credit_limit_cents: limit,
+    notes: $("#customer-notes").value.trim(),
+  };
+  const code = $("#customer-code").value.trim();
+  if (id || code) payload.code = code;
+  if (id) payload.active = $("#customer-active").checked;
+  const button = $("#customer-submit");
+  button.disabled = true;
+  setFormError("customer-form-error", "");
+  try {
+    await api(id ? `/api/customers/${id}` : "/api/customers", {
+      method: id ? "PUT" : "POST",
+      body: payload,
+    });
+    closeDialog("customer-dialog");
+    await loadCustomers();
+    toast(id ? "Cliente actualizado." : "Cliente creado.");
+  } catch (error) {
+    setFormError("customer-form-error", error.message);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function syncCreditPaymentReference() {
+  const method = $("#credit-payment-method").value;
+  const needsReference = !["cash"].includes(method);
+  $("#credit-payment-reference-field").hidden = !needsReference;
+  $("#credit-payment-reference").required = needsReference;
+}
+
+function openCreditPaymentDialog(customerId) {
+  const customer = state.customers.find((item) => item.id === customerId);
+  if (!customer) {
+    toast("El cliente ya no está disponible.", "error");
+    return;
+  }
+  if (customer.balance_cents <= 0) {
+    toast(`${customer.name} no tiene saldo pendiente.`);
+    return;
+  }
+  $("#credit-payment-customer-id").value = String(customer.id);
+  $("#credit-payment-customer-name").textContent = `${customer.code} · ${customer.name}`;
+  $("#credit-payment-balance").textContent = money(customer.balance_cents);
+  $("#credit-payment-amount").value = "";
+  $("#credit-payment-amount").max = (customer.balance_cents / 100).toFixed(2);
+  $("#credit-payment-method").value = "cash";
+  $("#credit-payment-reference").value = "";
+  $("#credit-payment-note").value = "";
+  syncCreditPaymentReference();
+  setFormError("credit-payment-error", "");
+  openDialog("credit-payment-dialog");
+  window.setTimeout(() => $("#credit-payment-amount").focus(), 50);
+}
+
+async function submitCreditPaymentForm(event) {
+  event.preventDefault();
+  const customerId = Number($("#credit-payment-customer-id").value);
+  let amount;
+  try {
+    amount = parseAmount($("#credit-payment-amount").value);
+    if (!amount || amount <= 0) throw new Error("El abono debe ser mayor que cero.");
+  } catch (error) {
+    setFormError("credit-payment-error", error.message);
+    return;
+  }
+  const method = $("#credit-payment-method").value;
+  const reference = $("#credit-payment-reference").value.trim();
+  if (method !== "cash" && !reference) {
+    setFormError(
+      "credit-payment-error",
+      `Registra la referencia de confirmación de ${PAYMENT_LABELS[method] || method}.`
+    );
+    return;
+  }
+  const button = $("#credit-payment-submit");
+  button.disabled = true;
+  setFormError("credit-payment-error", "");
+  try {
+    await api(`/api/customers/${customerId}/payments`, {
+      method: "POST",
+      body: {
+        amount_cents: amount,
+        method,
+        reference: method === "cash" ? undefined : reference,
+        note: $("#credit-payment-note").value.trim(),
+      },
+    });
+    closeDialog("credit-payment-dialog");
+    await loadCustomers();
+    if ($("#customer-account-dialog").open) await refreshCustomerAccount(customerId);
+    toast("Abono registrado y saldo actualizado.");
+  } catch (error) {
+    setFormError("credit-payment-error", error.message);
+    if (["duplicate_payment_reference", "customer_not_found"].includes(error.code)) {
+      await loadCustomers();
+    }
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function renderCustomerAccount() {
+  const account = state.currentCustomerAccount;
+  if (!account) return;
+  const customer = account.customer;
+  $("#customer-account-title").textContent = `Estado de cuenta · ${customer.name}`;
+  const summary = h(
+    "div",
+    { class: "metric-grid customer-metrics" },
+    h(
+      "article",
+      { class: "metric-card" },
+      h("span", { class: "metric-label", text: "Saldo pendiente" }),
+      h("strong", { text: money(customer.balance_cents) }),
+      h("span", { class: "metric-note", text: `${customer.code} · ${customer.phone || "sin teléfono"}` })
+    ),
+    h(
+      "article",
+      { class: "metric-card" },
+      h("span", { class: "metric-label", text: "Límite de crédito" }),
+      h("strong", { text: money(customer.credit_limit_cents) }),
+      h("span", { class: "metric-note", text: customer.address || "Sin dirección registrada" })
+    ),
+    h(
+      "article",
+      { class: "metric-card" },
+      h("span", { class: "metric-label", text: "Crédito disponible" }),
+      h("strong", { text: money(customer.available_credit_cents) }),
+      h("span", { class: "metric-note", text: customer.active ? "Cliente activo" : "Cliente inactivo" })
+    )
+  );
+  const table = h("table", {});
+  table.appendChild(
+    h(
+      "thead",
+      {},
+      h(
+        "tr",
+        {},
+        h("th", {}, "Fecha"),
+        h("th", {}, "Movimiento"),
+        h("th", {}, "Nota"),
+        h("th", { class: "num" }, "Importe"),
+        h("th", { class: "num" }, "Saldo después")
+      )
+    )
+  );
+  const tbody = h("tbody");
+  for (const movement of account.movements) {
+    const signed = movement.amount_cents >= 0 ? `+ ${money(movement.amount_cents)}` : `− ${money(Math.abs(movement.amount_cents))}`;
+    tbody.appendChild(
+      h(
+        "tr",
+        {},
+        h("td", { text: formatDateTime(movement.created_at) }),
+        h("td", { text: CUSTOMER_MOVEMENT_LABELS[movement.kind] || movement.kind }),
+        h("td", { text: movement.note || "—" }),
+        h("td", { class: "num", text: signed }),
+        h("td", { class: "num", text: money(movement.balance_after_cents) })
+      )
+    );
+  }
+  table.appendChild(tbody);
+  const empty = h("p", {
+    class: "muted small",
+    text: "Todavía no hay movimientos para este cliente.",
+    hidden: account.movements.length > 0,
+  });
+  const scroll = h("div", { class: "table-scroll", hidden: account.movements.length === 0 }, table);
+  const body = $("#customer-account-body");
+  body.replaceChildren(summary, scroll, empty);
+}
+
+async function refreshCustomerAccount(customerId) {
+  try {
+    state.currentCustomerAccount = await api(`/api/customers/${customerId}/account`);
+    state.accountCustomerId = customerId;
+    renderCustomerAccount();
+  } catch (error) {
+    toast(error.message, "error");
+  }
+}
+
+async function openCustomerAccount(customerId) {
+  state.accountCustomerId = customerId;
+  await refreshCustomerAccount(customerId);
+  if (state.currentCustomerAccount) openDialog("customer-account-dialog");
 }
 
 // ----------------------------------------------------------------- history
@@ -1723,6 +2251,14 @@ function bindEvents() {
   });
 
   $("#clear-cart").addEventListener("click", clearCart);
+  $("#sale-customer").addEventListener("change", (event) => {
+    state.posCustomerId = event.target.value;
+    renderPaymentSelection();
+    updateCartTotals();
+  });
+  $$("#mixed-panel input").forEach((input) => {
+    input.addEventListener("input", updateMixedSummary);
+  });
   $("#discount-input").addEventListener("input", () => {
     try {
       state.discountCents = parseAmount($("#discount-input").value) ?? 0;
@@ -1749,6 +2285,22 @@ function bindEvents() {
     updateCartTotals();
   });
   $("#checkout-button").addEventListener("click", checkout);
+
+  $("#customer-search").addEventListener("input", (event) => {
+    state.customerQuery = event.target.value;
+    loadCustomers();
+  });
+  $("#customer-inactive").addEventListener("change", (event) => {
+    state.customerIncludeInactive = event.target.checked;
+    loadCustomers();
+  });
+  $("#open-new-customer").addEventListener("click", () => openCustomerDialog());
+  $("#customer-form").addEventListener("submit", submitCustomerForm);
+  $("#credit-payment-form").addEventListener("submit", submitCreditPaymentForm);
+  $("#credit-payment-method").addEventListener("change", syncCreditPaymentReference);
+  $("#account-pay-button").addEventListener("click", () => {
+    if (state.accountCustomerId) openCreditPaymentDialog(state.accountCustomerId);
+  });
 
   $("#inventory-search").addEventListener("input", (event) => {
     state.inventory.query = event.target.value;

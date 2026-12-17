@@ -19,14 +19,14 @@ ThreadingHTTPServer  →  Application  →  POSService
 | Ruta | Responsabilidad |
 | --- | --- |
 | `app.py`, `puntolibre/cli.py` | `serve`, `demo`, `init-db`, `backup`, `fiscal-check` |
-| `puntolibre/db.py` | esquema v3, migraciones desde v1/v2, transacciones y respaldo SQLite |
+| `puntolibre/db.py` | esquema v4, migraciones desde v1/v2/v3, transacciones y respaldo SQLite |
 | `puntolibre/payments.py` | rieles panameños, gateway de captura manual, verificación HMAC de IPN Yappy |
 | `puntolibre/fiscal.py` | preparación DGI/PAC, ITBMS, reparto de descuentos, borrador JSON |
 | `puntolibre/migration.py` | CSV, importes localizados, alias de columnas y exportación |
 | `puntolibre/service.py` | reglas de productos, existencias, ventas, reportes y ajustes |
 | `puntolibre/server.py` | rutas, JSON, archivos estáticos, validaciones de Host/Origin y cabeceras |
 | `web/index.html`, `styles.css`, `app.js` | interfaz española adaptable; impresión de 80 mm |
-| `tests/test_service.py`, `test_server.py`, `test_panama.py` | 52 pruebas unitarias y HTTP |
+| `tests/test_service.py`, `test_server.py`, `test_panama.py`, `test_credit.py` | 61 pruebas unitarias y HTTP |
 | `tests/dom_smoke.mjs` | prueba opcional de la interfaz real en jsdom |
 
 ## Modelo de datos v3
@@ -43,8 +43,9 @@ settings (clave/valor)
 - `products.sku` es único sin distinguir mayúsculas. El producto incluye `tax_code` (`00` exento, `01` ITBMS 7%, `02` 10%, `03` 15%), `tax_assumed` (clasificación pendiente de revisión), precio, costo, mínimo y estado activo.
 - `products.stock` es el saldo actual; `inventory_movements` explica cada cambio (`initial`, `sale`, `sale_void`, `restock`, `adjustment`, `loss`, `return`, `other`, `import`).
 - `sales` conserva totales, forma de pago, referencia, estado y cancelación. `sale_items` congela SKU, nombre, precio, costo, código de ITBMS y `tax_assumed` al momento de la venta. Un producto importado por CSV sin columna ITBMS también queda pendiente de revisión.
-- Para compatibilidad con bases 0.1, la columna histórica `sales.payment_method` mantiene la clase de liquidación (`cash`, `card`, `transfer`). El riel real se guarda en `payment_rail`: `yappy`, `clave`, `card`, `ach`, `transfer` o `cash`. La API expone en `payment_method` el riel efectivo. Una base v1/v2 se migra con `ALTER TABLE` idempotente sin borrar ventas; sus filas existentes se marcan con `tax_assumed=1` y no se presentan como clasificación fiscal revisada.
-- `sales.payment_reference` es la referencia de confirmación. Es obligatoria para todos los métodos distintos de efectivo. La misma referencia no puede repetirse, sin distinguir mayúsculas, dentro de Yappy, Clave, ACH o transferencia; un trigger y una comprobación dentro de la transacción devuelven conflicto 409. Los códigos de aprobación de tarjeta quedan fuera de esa unicidad porque un adquirente podría reutilizarlos.
+- Para compatibilidad con bases 0.1, la columna histórica `sales.payment_method` mantiene la clase de liquidación (`cash`, `card`, `transfer`). El riel real se guarda en `payment_rail`: `yappy`, `clave`, `card`, `ach`, `transfer`, `cash`, `credit` o `mixed` cuando hay varios rieles. La API expone en `payment_method` el riel efectivo. Una base v1/v2/v3 se migra con `ALTER TABLE` idempotente sin borrar ventas; las filas de pago históricas se copian a `sale_payments` y los productos antiguos se marcan con `tax_assumed=1`.
+- `sale_payments` desglosa cada ticket en uno o varios rieles (`cash`, `card`, `clave`, `yappy`, `ach`, `transfer`, `credit`) con el importe aplicado, el efectivo recibido y la referencia de cada cobro. La misma referencia no puede repetirse, sin distinguir mayúsculas, dentro de Yappy, Clave, ACH o transferencia, ni entre ventas y abonos; una comprobación dentro de la transacción devuelve conflicto 409. Los códigos de aprobación de tarjeta quedan fuera de esa unicidad porque un adquirente podría reutilizarlos.
+- `customers`, `credit_payments` y `customer_account_movements` implementan cuentas por cobrar. El saldo solo cambia con ventas a crédito, abonos y reversos por cancelación; el límite se valida dentro de la misma transacción que crea la venta. Una venta mixta puede combinar efectivo, rieles electrónicos y crédito.
 - La base usa `foreign_keys=ON`, WAL y tiempo de espera de bloqueo. Cada petición abre su propia conexión; las escrituras usan `BEGIN IMMEDIATE`.
 
 ## Ventas, existencias y cancelaciones
@@ -125,7 +126,7 @@ python -m unittest discover -s tests -v
 npm run test:dom
 ```
 
-Resultado observado: **52 pruebas Python pasan**:
+Resultado observado: **61 pruebas Python pasan**:
 
 - productos, SKU duplicado, validación, archivo, existencia inicial y movimientos;
 - entradas enum con tipos JSON no hashables devuelven validación y no un error 500;
@@ -148,5 +149,5 @@ Prueba de interfaz: `tests/dom_smoke.mjs` carga el HTML/JS reales desde un servi
 1. Contratar PAC y obtener XSD/versionado, endpoints de prueba, certificado, credenciales y manual de integración.
 2. Implementar adaptador PAC: XML oficial, CUFE/DV, firma XMLDSig, recepción `feRecepFE`, persistencia de respuesta, contingencia, eventos y anulación.
 3. Solicitar Yappy en Caja a Banco General o integrar un adquirente para e-Clave/ACH y reemplazar la captura manual por un gateway verificado.
-4. Añadir usuarios/roles, turnos, clientes con RUC/crédito, proveedores, devoluciones parciales, báscula/venta a granel, múltiples cajas y auditoría de accesos.
+4. Añadir usuarios/roles, turnos, proveedores, devoluciones parciales, promociones, apartados, báscula/venta a granel, múltiples cajas y auditoría de accesos.
 5. Pruebas en navegador real, accesibilidad, empaquetado Windows firmado y revisión contable/fiscal independiente.
