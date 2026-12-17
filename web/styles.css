@@ -2801,3 +2801,25 @@ td.actions-col {
     grid-template-columns: 1fr;
   }
 }
+
+#shift-pill.is-shift-open {
+  color: #145443;
+  background: #e6f1eb;
+  border-color: #bdd9cc;
+}
+
+#shift-active-card {
+  margin-bottom: 18px;
+}
+
+#shift-active-card .metric-grid {
+  margin-bottom: 16px;
+}
+
+#shift-open-card {
+  margin-bottom: 18px;
+}
+
+#shift-history-card {
+  margin-top: 8px;
+}

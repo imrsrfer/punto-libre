@@ -6,7 +6,7 @@ Esta tabla sirve para priorizar el trabajo. **No significa que Punto Libre sea y
 
 ## Módulos y estado
 
-| Módulo observado en v5 | Tablas/valores de referencia | Estado en Punto Libre 0.3.0 | Siguiente brecha |
+| Módulo observado en v5 | Tablas/valores de referencia | Estado en Punto Libre 0.4.0 | Siguiente brecha |
 |---|---|---|---|
 | Productos y departamentos | `PRODUCTOS`, `DEPARTAMENTOS`, `MEDIDAS`, `PRODUCTOS_BASE`, `PRODUCTO_COMPONENTES` | Alta/edición/archivo, SKU, precio, costo, existencia, stock mínimo, categoría y clasificación ITBMS | Unidades de medida, productos compuestos, catálogo base y precios por mayoreo |
 | Ventas de contado y ticket | `VENTATICKETS`, `VENTATICKETS_ARTICULOS`, `VENTATICKETS_IMPUESTOS`, `IMPUESTOS` | Carrito, descuento por ticket, ticket imprimible, folio, costo congelado, cancelación total con reposición | Promociones, descuentos por línea, redondeo, impuestos desglosados en ticket |
@@ -16,7 +16,7 @@ Esta tabla sirve para priorizar el trabajo. **No significa que Punto Libre sea y
 | Inventario | `HISTORIAL_INVENTARIO`, `INVENTARIO_AJUSTES`, `INVENTARIO_BALANCES`, `INVENTARIO_RECIBOS` | Movimientos por venta, cancelación, importación y ajuste; alertas de stock bajo; edición protegida de existencia | Recepciones de compra, ajustes masivos, costos por método y valuación |
 | Compras y proveedores | `PROVEEDORES`, `PROVEEDORES_BASE`, `ORDENES_DE_COMPRA`, `ARTICULOS_DE_OC`, `LISTA_DE_COMPRA` | — | Proveedores, órdenes, recepción, costo de compra y cuentas por pagar |
 | Devoluciones | `DEVOLUCIONES`, `DEVOLUCIONES_ARTICULOS` | Solo cancelación total de la venta | Devolución parcial por línea, nota de crédito, reposición selectiva y medio de reembolso |
-| Caja y turnos | `CAJAS`, `TURNOS`, `OPERACIONES`, `MOVIMIENTOS`, `CORTE_*` | Caja de una estación; no hay apertura/cierre formal ni corte | Apertura de turno, fondo inicial, ingresos/egresos, corte Z/X y arqueo |
+| Caja y turnos | `CAJAS`, `TURNOS`, `OPERACIONES`, `MOVIMIENTOS`, `CORTE_*` | Apertura con fondo, ventas/abonos/cancelaciones en efectivo asociados al turno, ingresos/egresos manuales, efectivo esperado, cierre con contado/diferencia y historial | Varias cajas, desglose de billetes/monedas, impresión de corte y corte por rango Z/X formal |
 | Usuarios y permisos | `USUARIOS`, `HISTORIAL_USUARIOS` | Un solo operador local de confianza, sin inicio de sesión | Usuarios, PIN, roles, permisos, cajero por operación |
 | Promociones | `PROMOCIONES_POR_CANTIDAD` | — | Precios escalonados y promociones por cantidad |
 | Apartados | `INVENTARIO_APARTADO`, `ABONOS*` | — | Apartado de artículos con anticipos y vencimiento |
@@ -34,18 +34,17 @@ Estas funciones responden al mercado o a servicios que el operador no va a usar;
 
 ## Orden sugerido para las próximas versiones
 
-1. **Caja y turnos:** apertura, fondo, ingresos/egresos, cierre y arqueo; es la brecha diaria más grande después de crédito.
-2. **Devoluciones parciales:** elegir artículos y cantidades, reponer inventario y registrar el reembolso.
-3. **Proveedores y compras:** alta de proveedor, orden de compra, recepción que aumenta existencia y actualiza costo.
-4. **Usuarios y permisos:** login local por PIN, cajero en ticket y acciones restringidas.
-5. **Promociones y apartados.**
-6. **Reportes avanzados y respaldo automático.**
+1. **Devoluciones parciales:** elegir artículos y cantidades, reponer inventario y registrar el reembolso.
+2. **Proveedores y compras:** alta de proveedor, orden de compra, recepción que aumenta existencia y actualiza costo.
+3. **Usuarios y permisos:** login local por PIN, cajero en ticket y acciones restringidas.
+4. **Promociones y apartados.**
+5. **Corte imprimible, denominaciones y reportes avanzados; respaldo automático.**
 
 ## Verificación de esta versión
 
-- `python -m unittest discover -s tests -q`: **61 pruebas aprobadas**.
+- `python -m unittest discover -s tests -q`: **66 pruebas aprobadas**.
 - `node --check web\app.js`: sintaxis correcta.
-- Prueba DOM real en `jsdom` contra el servidor HTTP: 12 flujos, incluidos cliente nuevo, venta a crédito, abono, estado de cuenta y pago mixto efectivo + Yappy + crédito.
-- Migración v3→v4 probada con ventas históricas y copia de la base real de Mister Cow: productos, existencias, ventas y folios conservados.
+- Prueba DOM real en `jsdom` contra el servidor HTTP: 13 flujos, incluidos cliente nuevo, venta a crédito, abono, estado de cuenta, pago mixto efectivo + Yappy + crédito y ciclo completo de turno con arqueo y diferencia.
+- Migración de ventas históricas v3→v4 probada; la base real de Mister Cow se migró al esquema v5 conservando productos, existencias, ventas y folios.
 
 La verificación de interfaz se hizo con `jsdom`, no con captura visual en un navegador. La referencia v5 se inspeccionó en su base y archivos; no se certificó aquí su interfaz ni su licencia.

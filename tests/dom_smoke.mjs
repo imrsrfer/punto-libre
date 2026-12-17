@@ -338,6 +338,69 @@ try {
   click("#backup-button");
   await waitFor(() => $("#backup-result").textContent.includes("Respaldo creado"), "backup result");
 
+  nav("Turnos");
+  await waitFor(
+    () => $("#shift-open-card") && !$("#shift-open-card").hidden && $("#shift-pill").textContent === "Caja cerrada",
+    "empty shift view"
+  );
+  setValue($("#shift-opening-cash"), "100");
+  setValue($("#shift-opening-note"), "Fondo de prueba");
+  click("#shift-open-submit");
+  await waitFor(
+    () => !$("#shift-active-card").hidden && $("#shift-pill").textContent.includes("Caja abierta"),
+    "shift opens"
+  );
+  assert.equal($("#shift-metric-expected").textContent, "$100.00");
+  click("#shift-cash-in");
+  await waitFor(() => $("#cash-movement-dialog").hasAttribute("open"), "cash in dialog");
+  setValue($("#cash-movement-amount"), "20");
+  setValue($("#cash-movement-note"), "Cambio adicional");
+  click("#cash-movement-submit");
+  await waitFor(() => !$("#cash-movement-dialog").hasAttribute("open"), "cash in saved");
+  await waitFor(() => $("#shift-metric-expected").textContent === "$120.00", "cash in updates expected");
+  click("#shift-cash-out");
+  await waitFor(() => $("#cash-movement-dialog").hasAttribute("open"), "cash out dialog");
+  setValue($("#cash-movement-amount"), "5");
+  setValue($("#cash-movement-note"), "Compra de bolsas");
+  click("#cash-movement-submit");
+  await waitFor(() => !$("#cash-movement-dialog").hasAttribute("open"), "cash out saved");
+  await waitFor(() => $("#shift-metric-expected").textContent === "$115.00", "cash out updates expected");
+  assert.match($("#shift-movement-body").textContent, /Ingreso manual/);
+  assert.match($("#shift-movement-body").textContent, /Egreso manual/);
+
+  nav("Caja");
+  const arrozTurno = $$(".product-card").find((card) => card.textContent.includes("Arroz súper 1 kg"));
+  click(arrozTurno);
+  setValue($("#cash-received"), "50");
+  click("#checkout-button");
+  await waitFor(
+    () => $("#sale-dialog").hasAttribute("open") && $("#sale-modal-title").textContent === "V-000005",
+    "cash sale during shift"
+  );
+  click($("#sale-dialog .modal-header [data-close]"));
+  nav("Turnos");
+  await waitFor(
+    () => $("#shift-metric-expected").textContent === "$143.50",
+    "cash sale updates expected drawer"
+  );
+  assert.equal($("#shift-metric-sales").textContent, "$28.50");
+  assert.match($("#shift-metric-tickets").textContent, /1 ticket/);
+  assert.match($("#shift-movement-body").textContent, /Venta en efectivo/);
+  click("#shift-close-open");
+  await waitFor(() => $("#shift-close-dialog").hasAttribute("open"), "close shift dialog");
+  assert.equal($("#shift-close-expected").textContent, "$143.50");
+  setValue($("#shift-close-counted"), "142.50");
+  setValue($("#shift-close-note"), "Falta una moneda");
+  click("#shift-close-submit");
+  await waitFor(() => !$("#shift-close-dialog").hasAttribute("open"), "close shift saved");
+  await waitFor(
+    () => !$("#shift-open-card").hidden && $("#shift-history-body").textContent.includes("Cerrado"),
+    "shift closes and appears in history"
+  );
+  assert.equal($("#shift-pill").textContent, "Caja cerrada");
+  assert.match($("#shift-history-body").textContent, /#1/);
+  assert.match($("#shift-history-body").textContent, /− \$1\.00/);
+
   assert.deepEqual(logs, []);
   console.log(
     JSON.stringify({
@@ -352,6 +415,7 @@ try {
         "reports",
         "customer account, credit sale and credit payment",
         "mixed payment with cash, Yappy reference and store credit",
+        "cash shift opening, cash in/out, sale and closing with difference",
         "new product with HTML payload escaped",
         "stock adjustment",
         "CSV import",

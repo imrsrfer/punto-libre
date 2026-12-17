@@ -213,7 +213,7 @@ class Application:
         s = self.service
 
         if path == "/api/health" and method == "GET":
-            return json_response(200, {"status": "ok", "version": "0.3.0"})
+            return json_response(200, {"status": "ok", "version": "0.4.0"})
 
         if path == "/api/bootstrap" and method == "GET":
             return json_response(
@@ -331,6 +331,30 @@ class Application:
                 s.record_credit_payment(int(match.group(1)), self._json_body(headers, body)),
             )
 
+        if path == "/api/shifts/current" and method == "GET":
+            return json_response(200, {"shift": s.get_current_shift()})
+
+        if path == "/api/shifts/open" and method == "POST":
+            return json_response(201, s.open_shift(self._json_body(headers, body)))
+
+        if path == "/api/shifts/close" and method == "POST":
+            return json_response(200, s.close_shift(self._json_body(headers, body)))
+
+        if path == "/api/shifts":
+            if method == "GET":
+                raw_limit = self._int_query(query, "limit")
+                limit = raw_limit if raw_limit is not None else 50
+                return json_response(200, {"shifts": s.list_shifts(limit=limit)})
+            if method == "POST":
+                return json_response(201, s.open_shift(self._json_body(headers, body)))
+
+        match = re.fullmatch(r"/api/shifts/(\d+)", path)
+        if match and method == "GET":
+            return json_response(200, s.get_shift(int(match.group(1))))
+
+        if path == "/api/cash-movements" and method == "POST":
+            return json_response(201, s.record_cash_movement(self._json_body(headers, body)))
+
         match = re.fullmatch(r"/api/sales/(\d+)", path)
         if match and method == "GET":
             return json_response(200, s.get_sale(int(match.group(1))))
@@ -381,6 +405,11 @@ class Application:
             "/api/products": ["GET", "POST"],
             "/api/sales": ["GET", "POST"],
             "/api/customers": ["GET", "POST"],
+            "/api/shifts": ["GET", "POST"],
+            "/api/shifts/current": ["GET"],
+            "/api/shifts/open": ["POST"],
+            "/api/shifts/close": ["POST"],
+            "/api/cash-movements": ["POST"],
             "/api/reports/summary": ["GET"],
             "/api/fiscal/readiness": ["GET"],
             "/api/backups": ["POST"],
@@ -397,6 +426,8 @@ class Application:
             return ["GET"]
         if re.fullmatch(r"/api/customers/\d+/payments", path):
             return ["POST"]
+        if re.fullmatch(r"/api/shifts/\d+", path):
+            return ["GET"]
         if re.fullmatch(r"/api/sales/\d+", path):
             return ["GET"]
         if re.fullmatch(r"/api/sales/\d+/fiscal-draft", path):

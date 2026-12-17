@@ -29,6 +29,10 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h3l2 11h9l2-7H8M10 20h.01M17 20h.01"/></svg>
             <span>Caja</span>
           </button>
+          <button class="nav-item" type="button" data-view="shifts">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h16v11H4V9Zm2-4h12l2 4H4l2-4Zm4 8h4M7 16h3M14 16h3"/></svg>
+            <span>Turnos</span>
+          </button>
           <button class="nav-item" type="button" data-view="inventory">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 8 8-4 8 4-8 4-8-4Zm0 0v8l8 4 8-4V8M12 12v8"/></svg>
             <span>Inventario</span>
@@ -61,7 +65,7 @@
         </div>
         <footer class="sidebar-footer">
           <span>Software libre</span>
-          <span>v0.3.0</span>
+          <span>v0.4.0</span>
         </footer>
       </aside>
 
@@ -72,6 +76,7 @@
             <h1 id="page-title">Caja</h1>
           </div>
           <div class="topbar-meta">
+            <span class="date-pill" id="shift-pill">Caja cerrada</span>
             <span class="business-pill">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10 6 5h12l2 5M4 10v10h16V10M4 10h16M9 20v-5h6v5"/></svg>
               <span id="store-name-top">Mi tienda</span>
@@ -233,6 +238,82 @@
                   </button>
                 </div>
               </aside>
+            </div>
+          </section>
+
+          <!-- TURNOS DE CAJA -->
+          <section class="view" id="view-shifts" hidden>
+            <div class="data-card form-card" id="shift-open-card">
+              <div class="card-heading">
+                <div>
+                  <p class="eyebrow">Control de efectivo</p>
+                  <h2>Abrir turno de caja</h2>
+                </div>
+              </div>
+              <p class="muted">Cuenta el efectivo con el que empiezas. Las ventas en efectivo, abonos en efectivo, ingresos y egresos se sumarán al corte.</p>
+              <form id="shift-open-form" novalidate>
+                <div class="form-grid">
+                  <label class="field">Nombre de la caja
+                    <input id="shift-register-name" type="text" maxlength="60" value="Caja 1">
+                  </label>
+                  <label class="field">Fondo inicial <span class="required">*</span>
+                    <span class="money-field"><span>$</span><input id="shift-opening-cash" type="number" inputmode="decimal" min="0" step="0.01" value="0" required></span>
+                  </label>
+                  <label class="field field-wide">Nota de apertura (opcional)
+                    <input id="shift-opening-note" type="text" maxlength="240" placeholder="Ej. fondo de caja de la mañana">
+                  </label>
+                </div>
+                <div class="form-error" id="shift-open-error" role="alert" hidden></div>
+                <div class="form-actions">
+                  <button type="submit" class="btn btn-primary" id="shift-open-submit">Abrir turno</button>
+                </div>
+              </form>
+            </div>
+
+            <div id="shift-active-card" hidden>
+              <div class="section-toolbar">
+                <div>
+                  <p class="eyebrow">Turno en curso</p>
+                  <h2 id="shift-active-title">Turno</h2>
+                </div>
+                <div class="action-row">
+                  <button type="button" class="btn btn-secondary" id="shift-cash-in">＋ Ingreso</button>
+                  <button type="button" class="btn btn-secondary" id="shift-cash-out">− Egreso</button>
+                  <button type="button" class="btn btn-danger btn-secondary" id="shift-close-open">Cerrar turno</button>
+                </div>
+              </div>
+              <div class="metric-grid">
+                <article class="metric-card"><span class="metric-label">Fondo inicial</span><strong id="shift-metric-opening">—</strong><span class="metric-note">Al abrir el turno</span></article>
+                <article class="metric-card"><span class="metric-label">Ventas en efectivo</span><strong id="shift-metric-sales">—</strong><span class="metric-note" id="shift-metric-tickets">—</span></article>
+                <article class="metric-card"><span class="metric-label">Abonos en efectivo</span><strong id="shift-metric-credit">—</strong><span class="metric-note">Cuentas por cobrar</span></article>
+                <article class="metric-card"><span class="metric-label">Ingresos / egresos</span><strong id="shift-metric-inout">—</strong><span class="metric-note" id="shift-metric-inout-detail">—</span></article>
+                <article class="metric-card metric-featured"><span class="metric-label">Efectivo esperado en caja</span><strong id="shift-metric-expected">—</strong><span class="metric-note">Fondo + movimientos del turno</span></article>
+              </div>
+              <div class="data-card">
+                <div class="card-heading">
+                  <div><p class="eyebrow">Detalle</p><h2>Movimientos del turno</h2></div>
+                </div>
+                <div class="table-scroll">
+                  <table>
+                    <thead><tr><th>Hora</th><th>Movimiento</th><th>Nota</th><th class="num">Importe</th></tr></thead>
+                    <tbody id="shift-movement-body"></tbody>
+                  </table>
+                </div>
+                <div id="shift-movement-empty" class="empty-state empty-state-small" hidden><p>El turno aún no tiene movimientos de efectivo.</p></div>
+              </div>
+            </div>
+
+            <div class="data-card" id="shift-history-card">
+              <div class="card-heading">
+                <div><p class="eyebrow">Historial</p><h2>Turnos anteriores</h2></div>
+              </div>
+              <div class="table-scroll">
+                <table>
+                  <thead><tr><th>Turno</th><th>Apertura</th><th>Cierre</th><th class="num">Fondo</th><th class="num">Esperado</th><th class="num">Contado</th><th class="num">Diferencia</th><th>Estado</th></tr></thead>
+                  <tbody id="shift-history-body"></tbody>
+                </table>
+              </div>
+              <div id="shift-history-empty" class="empty-state empty-state-small" hidden><p>Todavía no se ha cerrado ningún turno.</p></div>
             </div>
           </section>
 
@@ -882,6 +963,63 @@
           <button type="button" class="btn btn-primary" id="account-pay-button">Registrar abono</button>
         </div>
       </div>
+    </dialog>
+
+    <!-- MOVIMIENTO MANUAL DE CAJA -->
+    <dialog class="modal" id="cash-movement-dialog" aria-labelledby="cash-movement-title">
+      <form id="cash-movement-form" class="modal-card modal-card-small" novalidate>
+        <div class="modal-header">
+          <div>
+            <p class="eyebrow">Turno de caja</p>
+            <h2 id="cash-movement-title">Registrar ingreso</h2>
+          </div>
+          <button type="button" class="icon-button" data-close aria-label="Cerrar">×</button>
+        </div>
+        <input type="hidden" id="cash-movement-kind">
+        <div class="form-grid">
+          <label class="field">Importe <span class="required">*</span>
+            <span class="money-field"><span>$</span><input id="cash-movement-amount" type="number" inputmode="decimal" min="0.01" step="0.01" required></span>
+          </label>
+          <label class="field field-wide">Motivo <span class="required">*</span>
+            <input id="cash-movement-note" type="text" maxlength="240" placeholder="Ej. cambio adicional o compra de bolsas" required>
+          </label>
+        </div>
+        <div class="form-error" id="cash-movement-error" role="alert" hidden></div>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-secondary" data-close>Cancelar</button>
+          <button type="submit" class="btn btn-primary" id="cash-movement-submit">Registrar movimiento</button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- CIERRE DE TURNO -->
+    <dialog class="modal" id="shift-close-dialog" aria-labelledby="shift-close-title">
+      <form id="shift-close-form" class="modal-card modal-card-small" novalidate>
+        <div class="modal-header">
+          <div>
+            <p class="eyebrow">Arqueo de caja</p>
+            <h2 id="shift-close-title">Cerrar turno</h2>
+          </div>
+          <button type="button" class="icon-button" data-close aria-label="Cerrar">×</button>
+        </div>
+        <div class="stock-product-box">
+          <strong>Efectivo esperado: <span id="shift-close-expected">$0.00</span></strong>
+          <span class="muted">Cuenta todo el efectivo físico en la caja antes de cerrar.</span>
+        </div>
+        <div class="form-grid">
+          <label class="field">Efectivo contado <span class="required">*</span>
+            <span class="money-field"><span>$</span><input id="shift-close-counted" type="number" inputmode="decimal" min="0" step="0.01" required></span>
+          </label>
+          <label class="field field-wide">Nota de cierre (opcional)
+            <input id="shift-close-note" type="text" maxlength="240" placeholder="Ej. arqueo sin novedades">
+          </label>
+        </div>
+        <div class="form-error" id="shift-close-error" role="alert" hidden></div>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-secondary" data-close>Cancelar</button>
+          <button type="submit" class="btn btn-primary" id="shift-close-submit">Cerrar turno</button>
+        </div>
+      </form>
     </dialog>
 
     <!-- SOLO PARA IMPRESIÓN -->

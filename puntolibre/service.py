@@ -453,10 +453,218 @@ class POSService:
                 "VALUES (?, 'payment', ?, ?, ?, ?, ?)",
                 (customer_id, -amount, new_balance, payment_id, note, now),
             )
+            if capture.method == "cash":
+                self._add_cash_movement(
+                    conn,
+                    kind="credit_payment_cash",
+                    amount_cents=amount,
+                    reference_type="credit_payment",
+                    reference_id=payment_id,
+                    note=f"Abono {customer['code']}",
+                    created_at=now,
+                )
             payment = conn.execute(
                 "SELECT * FROM credit_payments WHERE id = ?", (payment_id,)
             ).fetchone()
         return {"payment": dict(payment), "customer": self.get_customer(customer_id)}
+
+    # --------------------------------------------------------------- cash shifts
+    @staticmethod
+    def _current_open_shift_id(conn: sqlite3.Connection) -> int | None:
+        row = conn.execute(
+            "SELECT id FROM cash_shifts WHERE status = 'open' ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        return row["id"] if row is not None else None
+
+    def _add_cash_movement(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        kind: str,
+        amount_cents: int,
+        reference_type: str | None,
+        reference_id: int | None,
+        note: str,
+        created_at: str,
+    ) -> None:
+        conn.execute(
+            "INSERT INTO cash_movements(shift_id, kind, amount_cents, reference_type, "
+            "reference_id, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                self._current_open_shift_id(conn),
+                kind,
+                amount_cents,
+                reference_type,
+                reference_id,
+                note,
+                created_at,
+            ),
+        )
+
+    def _shift_summary(
+        self, conn: sqlite3.Connection, row: sqlite3.Row, *, with_movements: bool = True
+    ) -> dict[str, Any]:
+        shift = dict(row)
+        movement_rows = conn.execute(
+            "SELECT * FROM cash_movements WHERE shift_id = ? ORDER BY id DESC",
+            (shift["id"],),
+        ).fetchall()
+        by_kind: dict[str, int] = {}
+        tickets_with_cash = 0
+        for movement in movement_rows:
+            by_kind[movement["kind"]] = by_kind.get(movement["kind"], 0) + movement["amount_cents"]
+            if (
+                movement["kind"] == "sale_cash"
+                and movement["reference_type"] == "sale"
+                and movement["reference_id"] is not None
+            ):
+                tickets_with_cash += 1
+        expected = shift["opening_cash_cents"] + sum(by_kind.values())
+        shift["expected_cash_cents"] = expected
+        shift["cash_summary"] = {
+            "opening_cash_cents": shift["opening_cash_cents"],
+            "sale_cash_cents": by_kind.get("sale_cash", 0),
+            "sale_void_cash_cents": by_kind.get("sale_void_cash", 0),
+            "credit_payment_cash_cents": by_kind.get("credit_payment_cash", 0),
+            "cash_in_cents": by_kind.get("cash_in", 0),
+            "cash_out_cents": by_kind.get("cash_out", 0),
+            "expected_cash_cents": expected,
+            "tickets_with_cash": tickets_with_cash,
+        }
+        if shift["status"] == "closed" and shift["difference_cents"] is not None:
+            shift["difference_cents"] = shift["counted_cash_cents"] - expected
+        if with_movements:
+            shift["cash_movements"] = [dict(movement) for movement in movement_rows]
+        return shift
+
+    def get_shift(self, shift_id: int) -> dict[str, Any]:
+        with self.db.read() as conn:
+            row = conn.execute("SELECT * FROM cash_shifts WHERE id = ?", (shift_id,)).fetchone()
+            if row is None:
+                raise NotFoundError("El turno de caja no existe.")
+            return self._shift_summary(conn, row)
+
+    def get_current_shift(self) -> dict[str, Any] | None:
+        with self.db.read() as conn:
+            row = conn.execute(
+                "SELECT * FROM cash_shifts WHERE status = 'open' ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+            if row is None:
+                return None
+            return self._shift_summary(conn, row)
+
+    def list_shifts(self, *, limit: int = 50) -> list[dict[str, Any]]:
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 200:
+            raise ValidationError("limit debe ser un entero entre 1 y 200.")
+        with self.db.read() as conn:
+            rows = conn.execute(
+                "SELECT * FROM cash_shifts ORDER BY opened_at DESC, id DESC LIMIT ?", (limit,)
+            ).fetchall()
+            return [self._shift_summary(conn, row, with_movements=False) for row in rows]
+
+    def open_shift(self, data: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(data, dict):
+            raise ValidationError("La apertura de caja debe ser un objeto.")
+        unknown = set(data) - {"register_name", "opening_cash_cents", "opening_note"}
+        if unknown:
+            raise ValidationError("Hay campos de apertura desconocidos: " + ", ".join(sorted(unknown)))
+        register_name = _text(
+            data.get("register_name", "Caja 1"), "register_name", max_length=60, required=False
+        ) or "Caja 1"
+        opening_cash = _integer(
+            data.get("opening_cash_cents"), "opening_cash_cents", maximum=10**13
+        )
+        if opening_cash < 0:
+            raise ValidationError("El fondo inicial no puede ser negativo.")
+        opening_note = _text(
+            data.get("opening_note", ""), "opening_note", max_length=240, required=False
+        )
+        now = self.clock()
+        with self.db.transaction() as conn:
+            current = conn.execute(
+                "SELECT id FROM cash_shifts WHERE status = 'open' LIMIT 1"
+            ).fetchone()
+            if current is not None:
+                raise ConflictError(
+                    "Ya hay un turno de caja abierto. Ciérralo antes de abrir otro.",
+                    code="shift_already_open",
+                )
+            cursor = conn.execute(
+                "INSERT INTO cash_shifts(register_name, status, opening_cash_cents, "
+                "opened_at, opening_note) VALUES (?, 'open', ?, ?, ?)",
+                (register_name, opening_cash, now, opening_note),
+            )
+            shift_id = cursor.lastrowid
+        return self.get_shift(shift_id)
+
+    def close_shift(self, data: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(data, dict):
+            raise ValidationError("El cierre de caja debe ser un objeto.")
+        unknown = set(data) - {"counted_cash_cents", "closing_note"}
+        if unknown:
+            raise ValidationError("Hay campos de cierre desconocidos: " + ", ".join(sorted(unknown)))
+        counted = _integer(data.get("counted_cash_cents"), "counted_cash_cents", maximum=10**13)
+        if counted < 0:
+            raise ValidationError("El efectivo contado no puede ser negativo.")
+        closing_note = _text(
+            data.get("closing_note", ""), "closing_note", max_length=240, required=False
+        )
+        now = self.clock()
+        with self.db.transaction() as conn:
+            row = conn.execute(
+                "SELECT * FROM cash_shifts WHERE status = 'open' ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+            if row is None:
+                raise ConflictError("No hay un turno de caja abierto para cerrar.", code="no_open_shift")
+            expected = int(
+                conn.execute(
+                    "SELECT COALESCE(SUM(amount_cents), 0) FROM cash_movements WHERE shift_id = ?",
+                    (row["id"],),
+                ).fetchone()[0]
+            ) + row["opening_cash_cents"]
+            difference = counted - expected
+            conn.execute(
+                "UPDATE cash_shifts SET status = 'closed', closed_at = ?, expected_cash_cents = ?, "
+                "counted_cash_cents = ?, difference_cents = ?, closing_note = ? WHERE id = ?",
+                (now, expected, counted, difference, closing_note, row["id"]),
+            )
+            shift_id = row["id"]
+        return self.get_shift(shift_id)
+
+    def record_cash_movement(self, data: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(data, dict):
+            raise ValidationError("El movimiento de caja debe ser un objeto.")
+        unknown = set(data) - {"kind", "amount_cents", "note"}
+        if unknown:
+            raise ValidationError("Hay campos de movimiento desconocidos: " + ", ".join(sorted(unknown)))
+        kind = data.get("kind")
+        if kind not in ("cash_in", "cash_out"):
+            raise ValidationError("El tipo de movimiento debe ser cash_in o cash_out.")
+        amount = _integer(data.get("amount_cents"), "amount_cents", maximum=10**13)
+        if amount < 1:
+            raise ValidationError("El importe del movimiento debe ser mayor que cero.")
+        note = _text(data.get("note"), "note", max_length=240)
+        if len(note) < 3:
+            raise ValidationError("Explica el motivo del movimiento (mínimo 3 caracteres).")
+        now = self.clock()
+        with self.db.transaction() as conn:
+            shift_id = self._current_open_shift_id(conn)
+            if shift_id is None:
+                raise ConflictError(
+                    "Abre un turno de caja antes de registrar ingresos o egresos.",
+                    code="no_open_shift",
+                )
+            signed = amount if kind == "cash_in" else -amount
+            cursor = conn.execute(
+                "INSERT INTO cash_movements(shift_id, kind, amount_cents, reference_type, "
+                "reference_id, note, created_at) VALUES (?, ?, ?, 'manual', NULL, ?, ?)",
+                (shift_id, kind, signed, note, now),
+            )
+            movement_id = cursor.lastrowid
+            movement = conn.execute(
+                "SELECT * FROM cash_movements WHERE id = ?", (movement_id,)
+            ).fetchone()
+        return {"movement": dict(movement), "shift": self.get_current_shift()}
 
     # ------------------------------------------------------------------ products
     @staticmethod
@@ -949,12 +1157,12 @@ class POSService:
             credit_total = sum(
                 entry["amount_cents"] for entry in entries if entry["method"] == "credit"
             )
+            cash_applied = sum(
+                entry["amount_cents"] for entry in entries if entry["method"] == "cash"
+            )
             if total > 0:
                 cash_tendered = sum(
                     entry["tendered_cents"] for entry in entries if entry["method"] == "cash"
-                )
-                cash_applied = sum(
-                    entry["amount_cents"] for entry in entries if entry["method"] == "cash"
                 )
                 change = cash_tendered - cash_applied
                 paid = (
@@ -1121,6 +1329,16 @@ class POSService:
                         f"Venta {folio}",
                         now,
                     ),
+                )
+            if cash_applied > 0:
+                self._add_cash_movement(
+                    conn,
+                    kind="sale_cash",
+                    amount_cents=cash_applied,
+                    reference_type="sale",
+                    reference_id=next_id,
+                    note=f"Venta {folio}",
+                    created_at=now,
                 )
         return self.get_sale(next_id)
 
@@ -1309,6 +1527,21 @@ class POSService:
                             now,
                         ),
                     )
+            cash_paid = conn.execute(
+                "SELECT COALESCE(SUM(amount_cents), 0) FROM sale_payments "
+                "WHERE sale_id = ? AND method = 'cash'",
+                (sale_id,),
+            ).fetchone()[0]
+            if cash_paid > 0:
+                self._add_cash_movement(
+                    conn,
+                    kind="sale_void_cash",
+                    amount_cents=-cash_paid,
+                    reference_type="sale",
+                    reference_id=sale_id,
+                    note=f"Cancelación {sale['folio']}: {reason}",
+                    created_at=now,
+                )
         return self.get_sale(sale_id)
 
     # ------------------------------------------------------------------- reports

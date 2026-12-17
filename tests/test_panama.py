@@ -431,7 +431,7 @@ class LegacyMigrationTestCase(unittest.TestCase):
             service.fiscal_draft(1)
         self.assertEqual(caught.exception.code, "tax_classification_review_required")
         with db.read() as conn:
-            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 4)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 5)
             columns = {row["name"] for row in conn.execute("PRAGMA table_info(sales)")}
         self.assertTrue({"payment_rail", "payment_reference"}.issubset(columns))
         # A migrated database accepts the new rails immediately.

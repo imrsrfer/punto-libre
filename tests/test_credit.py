@@ -328,7 +328,7 @@ class CustomerCreditTestCase(ServiceTestCase):
             conn.execute("PRAGMA user_version = 3")
         migrated = Database(self.db_path)
         with migrated.read() as conn:
-            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 4)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 5)
             rows = conn.execute(
                 "SELECT sale_id, method, amount_cents, tendered_cents, reference "
                 "FROM sale_payments ORDER BY sale_id"

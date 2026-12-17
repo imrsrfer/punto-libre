@@ -27,10 +27,13 @@ const state = {
   posCustomerId: "",
   currentCustomerAccount: null,
   accountCustomerId: null,
+  shift: null,
+  shiftHistory: [],
 };
 
 const VIEW_META = {
   pos: { title: "Caja", eyebrow: "Punto de venta" },
+  shifts: { title: "Turnos", eyebrow: "Control de efectivo" },
   inventory: { title: "Inventario", eyebrow: "Productos y existencias" },
   history: { title: "Historial", eyebrow: "Ventas y tickets" },
   customers: { title: "Clientes", eyebrow: "Cuentas por cobrar" },
@@ -289,6 +292,7 @@ async function init() {
     syncSettingsUi();
     await loadProducts();
     await loadCustomers();
+    await refreshShiftStatus();
     renderSettingsForm();
     $("#app-loading").hidden = true;
     $("#app-content").hidden = false;
@@ -364,6 +368,8 @@ function showView(view) {
     window.setTimeout(() => {
       if (state.activeView === "pos") $("#product-search").focus();
     }, 50);
+  } else if (view === "shifts") {
+    loadShifts();
   } else if (view === "inventory") {
     renderInventory();
   } else if (view === "history") {
@@ -914,7 +920,7 @@ async function checkout() {
     resetMixedPaymentFields();
     state.submittingSale = false;
     renderCart();
-    await Promise.all([loadProducts(), loadCustomers()]);
+    await Promise.all([loadProducts(), loadCustomers(), refreshShiftStatus()]);
     openSaleDialog(sale, true);
     toast(`Venta ${sale.folio} cobrada correctamente.`);
   } catch (error) {
@@ -1456,6 +1462,7 @@ async function voidCurrentSale() {
     $("#sale-success-banner").hidden = true;
     renderSaleDialog();
     await loadProducts();
+    await refreshShiftStatus();
     if (state.activeView === "history") await loadHistory();
     if (state.activeView === "reports") await loadReport();
     toast(`Venta ${updated.folio} cancelada; existencias restauradas.`);
@@ -1617,6 +1624,245 @@ async function refreshFiscalReadiness() {
     renderFiscalReadiness(await api("/api/fiscal/readiness"));
   } catch (error) {
     container.replaceChildren(h("p", { class: "form-error", text: error.message }));
+  }
+}
+
+// ------------------------------------------------------------- cash shifts
+const CASH_MOVEMENT_LABELS = {
+  sale_cash: "Venta en efectivo",
+  sale_void_cash: "Cancelación de venta",
+  credit_payment_cash: "Abono en efectivo",
+  cash_in: "Ingreso manual",
+  cash_out: "Egreso manual",
+};
+
+function renderShiftPill() {
+  const pill = $("#shift-pill");
+  if (!pill) return;
+  const open = Boolean(state.shift);
+  pill.textContent = open ? `Caja abierta · Turno #${state.shift.id}` : "Caja cerrada";
+  pill.classList.toggle("is-shift-open", open);
+}
+
+async function refreshShiftStatus() {
+  try {
+    const data = await api("/api/shifts/current");
+    state.shift = data.shift;
+    renderShiftPill();
+  } catch (error) {
+    // The POS can still operate without a shift; report only if the user is
+    // already inspecting the shift view.
+    if (state.activeView === "shifts") toast(error.message, "error");
+  }
+}
+
+async function loadShifts() {
+  try {
+    const [current, history] = await Promise.all([
+      api("/api/shifts/current"),
+      api("/api/shifts?limit=50"),
+    ]);
+    state.shift = current.shift;
+    state.shiftHistory = history.shifts;
+    renderShiftPill();
+    renderShifts();
+  } catch (error) {
+    toast(error.message, "error");
+  }
+}
+
+function renderShifts() {
+  const shift = state.shift;
+  $("#shift-open-card").hidden = Boolean(shift);
+  $("#shift-active-card").hidden = !shift;
+  if (shift) {
+    $("#shift-active-title").textContent = `Turno #${shift.id} · ${shift.register_name}`;
+    const summary = shift.cash_summary;
+    $("#shift-metric-opening").textContent = money(summary.opening_cash_cents);
+    $("#shift-metric-sales").textContent = money(summary.sale_cash_cents);
+    $("#shift-metric-tickets").textContent = `${summary.tickets_with_cash} ticket(s) con efectivo`;
+    $("#shift-metric-credit").textContent = money(summary.credit_payment_cash_cents);
+    $("#shift-metric-inout").textContent = money(summary.cash_in_cents + summary.cash_out_cents);
+    $("#shift-metric-inout-detail").textContent =
+      `Ingresos ${money(summary.cash_in_cents)} · Egresos ${money(Math.abs(summary.cash_out_cents))}`;
+    $("#shift-metric-expected").textContent = money(shift.expected_cash_cents);
+    const body = $("#shift-movement-body");
+    body.replaceChildren();
+    for (const movement of shift.cash_movements) {
+      const sign = movement.amount_cents >= 0 ? "+" : "−";
+      body.appendChild(
+        h(
+          "tr",
+          {},
+          h("td", { text: formatDateTime(movement.created_at) }),
+          h("td", { text: CASH_MOVEMENT_LABELS[movement.kind] || movement.kind }),
+          h("td", { text: movement.note || "—" }),
+          h("td", { class: "num", text: `${sign} ${money(Math.abs(movement.amount_cents))}` })
+        )
+      );
+    }
+    $("#shift-movement-empty").hidden = shift.cash_movements.length > 0;
+    const movementScroll = body.closest(".table-scroll");
+    if (movementScroll) movementScroll.hidden = shift.cash_movements.length === 0;
+  }
+
+  const historyBody = $("#shift-history-body");
+  historyBody.replaceChildren();
+  for (const row of state.shiftHistory) {
+    const isOpen = row.status === "open";
+    let difference = "—";
+    if (!isOpen && row.difference_cents !== null && row.difference_cents !== undefined) {
+      if (row.difference_cents === 0) difference = "Cuadra";
+      else difference = `${row.difference_cents > 0 ? "+" : "−"} ${money(Math.abs(row.difference_cents))}`;
+    }
+    historyBody.appendChild(
+      h(
+        "tr",
+        {},
+        h("td", { class: "sku-cell", text: `#${row.id}` }),
+        h("td", { text: formatDateTime(row.opened_at) }),
+        h("td", { text: row.closed_at ? formatDateTime(row.closed_at) : "—" }),
+        h("td", { class: "num", text: money(row.opening_cash_cents) }),
+        h("td", { class: "num", text: money(row.expected_cash_cents) }),
+        h("td", { class: "num", text: row.counted_cash_cents === null || row.counted_cash_cents === undefined ? "—" : money(row.counted_cash_cents) }),
+        h("td", { class: "num", text: difference }),
+        h("td", {}, h("span", { class: `badge ${isOpen ? "" : "is-neutral"}`, text: isOpen ? "Abierto" : "Cerrado" }))
+      )
+    );
+  }
+  $("#shift-history-empty").hidden = state.shiftHistory.length > 0;
+  const historyScroll = historyBody.closest(".table-scroll");
+  if (historyScroll) historyScroll.hidden = state.shiftHistory.length === 0;
+}
+
+async function submitShiftOpen(event) {
+  event.preventDefault();
+  let opening;
+  try {
+    opening = parseAmount($("#shift-opening-cash").value || "0");
+    if (opening === null || opening < 0) throw new Error("El fondo inicial no puede ser negativo.");
+  } catch (error) {
+    setFormError("shift-open-error", error.message);
+    return;
+  }
+  const button = $("#shift-open-submit");
+  button.disabled = true;
+  setFormError("shift-open-error", "");
+  try {
+    await api("/api/shifts/open", {
+      method: "POST",
+      body: {
+        register_name: $("#shift-register-name").value.trim() || "Caja 1",
+        opening_cash_cents: opening,
+        opening_note: $("#shift-opening-note").value.trim(),
+      },
+    });
+    $("#shift-opening-cash").value = "0";
+    $("#shift-opening-note").value = "";
+    await loadShifts();
+    toast("Turno de caja abierto.");
+  } catch (error) {
+    setFormError("shift-open-error", error.message);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function openCashMovementDialog(kind) {
+  if (!state.shift) {
+    toast("Abre un turno de caja primero.", "error");
+    return;
+  }
+  const isIncome = kind === "cash_in";
+  $("#cash-movement-kind").value = kind;
+  $("#cash-movement-title").textContent = isIncome ? "Registrar ingreso de efectivo" : "Registrar egreso de efectivo";
+  $("#cash-movement-submit").textContent = isIncome ? "Registrar ingreso" : "Registrar egreso";
+  $("#cash-movement-amount").value = "";
+  $("#cash-movement-note").value = "";
+  setFormError("cash-movement-error", "");
+  openDialog("cash-movement-dialog");
+  window.setTimeout(() => $("#cash-movement-amount").focus(), 50);
+}
+
+async function submitCashMovement(event) {
+  event.preventDefault();
+  let amount;
+  try {
+    amount = parseAmount($("#cash-movement-amount").value);
+    if (!amount || amount <= 0) throw new Error("El importe debe ser mayor que cero.");
+  } catch (error) {
+    setFormError("cash-movement-error", error.message);
+    return;
+  }
+  const note = $("#cash-movement-note").value.trim();
+  if (note.length < 3) {
+    setFormError("cash-movement-error", "Explica el motivo del movimiento (mínimo 3 caracteres).");
+    return;
+  }
+  const button = $("#cash-movement-submit");
+  button.disabled = true;
+  setFormError("cash-movement-error", "");
+  try {
+    await api("/api/cash-movements", {
+      method: "POST",
+      body: { kind: $("#cash-movement-kind").value, amount_cents: amount, note },
+    });
+    closeDialog("cash-movement-dialog");
+    await loadShifts();
+    toast("Movimiento de caja registrado.");
+  } catch (error) {
+    setFormError("cash-movement-error", error.message);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function openShiftCloseDialog() {
+  if (!state.shift) {
+    toast("No hay un turno abierto.", "error");
+    return;
+  }
+  $("#shift-close-expected").textContent = money(state.shift.expected_cash_cents);
+  $("#shift-close-counted").value = "";
+  $("#shift-close-note").value = "";
+  setFormError("shift-close-error", "");
+  openDialog("shift-close-dialog");
+  window.setTimeout(() => $("#shift-close-counted").focus(), 50);
+}
+
+async function submitShiftCloseForm(event) {
+  event.preventDefault();
+  let counted;
+  try {
+    counted = parseAmount($("#shift-close-counted").value);
+    if (counted === null || counted < 0) throw new Error("El efectivo contado no puede ser negativo.");
+  } catch (error) {
+    setFormError("shift-close-error", error.message);
+    return;
+  }
+  const button = $("#shift-close-submit");
+  button.disabled = true;
+  setFormError("shift-close-error", "");
+  try {
+    const closed = await api("/api/shifts/close", {
+      method: "POST",
+      body: {
+        counted_cash_cents: counted,
+        closing_note: $("#shift-close-note").value.trim(),
+      },
+    });
+    closeDialog("shift-close-dialog");
+    await loadShifts();
+    const difference = closed.difference_cents;
+    toast(
+      difference === 0
+        ? "Turno cerrado. La caja cuadra."
+        : `Turno cerrado. Diferencia: ${money(difference)}.`
+    );
+  } catch (error) {
+    setFormError("shift-close-error", error.message);
+  } finally {
+    button.disabled = false;
   }
 }
 
@@ -1849,6 +2095,7 @@ async function submitCreditPaymentForm(event) {
     });
     closeDialog("credit-payment-dialog");
     await loadCustomers();
+    await refreshShiftStatus();
     if ($("#customer-account-dialog").open) await refreshCustomerAccount(customerId);
     toast("Abono registrado y saldo actualizado.");
   } catch (error) {
@@ -2301,6 +2548,13 @@ function bindEvents() {
   $("#account-pay-button").addEventListener("click", () => {
     if (state.accountCustomerId) openCreditPaymentDialog(state.accountCustomerId);
   });
+
+  $("#shift-open-form").addEventListener("submit", submitShiftOpen);
+  $("#shift-cash-in").addEventListener("click", () => openCashMovementDialog("cash_in"));
+  $("#shift-cash-out").addEventListener("click", () => openCashMovementDialog("cash_out"));
+  $("#cash-movement-form").addEventListener("submit", submitCashMovement);
+  $("#shift-close-open").addEventListener("click", openShiftCloseDialog);
+  $("#shift-close-form").addEventListener("submit", submitShiftCloseForm);
 
   $("#inventory-search").addEventListener("input", (event) => {
     state.inventory.query = event.target.value;

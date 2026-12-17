@@ -19,14 +19,14 @@ ThreadingHTTPServer  →  Application  →  POSService
 | Ruta | Responsabilidad |
 | --- | --- |
 | `app.py`, `puntolibre/cli.py` | `serve`, `demo`, `init-db`, `backup`, `fiscal-check` |
-| `puntolibre/db.py` | esquema v4, migraciones desde v1/v2/v3, transacciones y respaldo SQLite |
+| `puntolibre/db.py` | esquema v5, migraciones desde v1/v2/v3/v4, transacciones y respaldo SQLite |
 | `puntolibre/payments.py` | rieles panameños, gateway de captura manual, verificación HMAC de IPN Yappy |
 | `puntolibre/fiscal.py` | preparación DGI/PAC, ITBMS, reparto de descuentos, borrador JSON |
 | `puntolibre/migration.py` | CSV, importes localizados, alias de columnas y exportación |
 | `puntolibre/service.py` | reglas de productos, existencias, ventas, reportes y ajustes |
 | `puntolibre/server.py` | rutas, JSON, archivos estáticos, validaciones de Host/Origin y cabeceras |
 | `web/index.html`, `styles.css`, `app.js` | interfaz española adaptable; impresión de 80 mm |
-| `tests/test_service.py`, `test_server.py`, `test_panama.py`, `test_credit.py` | 61 pruebas unitarias y HTTP |
+| `tests/test_service.py`, `test_server.py`, `test_panama.py`, `test_credit.py`, `test_cash.py` | 66 pruebas unitarias y HTTP |
 | `tests/dom_smoke.mjs` | prueba opcional de la interfaz real en jsdom |
 
 ## Modelo de datos v3
@@ -126,7 +126,7 @@ python -m unittest discover -s tests -v
 npm run test:dom
 ```
 
-Resultado observado: **61 pruebas Python pasan**:
+Resultado observado: **66 pruebas Python pasan**:
 
 - productos, SKU duplicado, validación, archivo, existencia inicial y movimientos;
 - entradas enum con tipos JSON no hashables devuelven validación y no un error 500;
@@ -149,5 +149,5 @@ Prueba de interfaz: `tests/dom_smoke.mjs` carga el HTML/JS reales desde un servi
 1. Contratar PAC y obtener XSD/versionado, endpoints de prueba, certificado, credenciales y manual de integración.
 2. Implementar adaptador PAC: XML oficial, CUFE/DV, firma XMLDSig, recepción `feRecepFE`, persistencia de respuesta, contingencia, eventos y anulación.
 3. Solicitar Yappy en Caja a Banco General o integrar un adquirente para e-Clave/ACH y reemplazar la captura manual por un gateway verificado.
-4. Añadir usuarios/roles, turnos, proveedores, devoluciones parciales, promociones, apartados, báscula/venta a granel, múltiples cajas y auditoría de accesos.
+4. Añadir usuarios/roles, proveedores, devoluciones parciales, promociones, apartados, báscula/venta a granel, múltiples cajas y auditoría de accesos.
 5. Pruebas en navegador real, accesibilidad, empaquetado Windows firmado y revisión contable/fiscal independiente.

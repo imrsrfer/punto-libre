@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 DEFAULT_SETTINGS: dict[str, str] = {
     "store_name": "Mi tienda",
@@ -155,6 +155,31 @@ CREATE TABLE IF NOT EXISTS customer_account_movements (
     created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS cash_shifts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    register_name TEXT NOT NULL DEFAULT 'Caja 1',
+    status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'closed')),
+    opening_cash_cents INTEGER NOT NULL DEFAULT 0 CHECK (opening_cash_cents >= 0),
+    opened_at TEXT NOT NULL,
+    opening_note TEXT NOT NULL DEFAULT '',
+    closed_at TEXT,
+    expected_cash_cents INTEGER,
+    counted_cash_cents INTEGER CHECK (counted_cash_cents IS NULL OR counted_cash_cents >= 0),
+    difference_cents INTEGER,
+    closing_note TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS cash_movements (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    shift_id INTEGER REFERENCES cash_shifts(id) ON DELETE SET NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('sale_cash', 'sale_void_cash', 'credit_payment_cash', 'cash_in', 'cash_out')),
+    amount_cents INTEGER NOT NULL,
+    reference_type TEXT,
+    reference_id INTEGER,
+    note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_products_category ON products(category_id);
 CREATE INDEX IF NOT EXISTS idx_products_active ON products(active);
 CREATE INDEX IF NOT EXISTS idx_sales_created_at ON sales(created_at);
@@ -167,6 +192,8 @@ CREATE INDEX IF NOT EXISTS idx_sale_payments_sale ON sale_payments(sale_id);
 CREATE INDEX IF NOT EXISTS idx_sale_payments_method ON sale_payments(method);
 CREATE INDEX IF NOT EXISTS idx_credit_payments_customer ON credit_payments(customer_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_account_customer ON customer_account_movements(customer_id, created_at);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_one_open_cash_shift ON cash_shifts(status) WHERE status = 'open';
+CREATE INDEX IF NOT EXISTS idx_cash_movements_shift ON cash_movements(shift_id, created_at);
 """
 
 
